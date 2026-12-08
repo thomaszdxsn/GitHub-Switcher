@@ -232,3 +232,40 @@ export function parseGitHubFileUrl(url: string = window.location.href): FileCont
     currentUrl: url,
   };
 }
+
+/**
+ * Positive DOM signal guard for GitHub repository pages.
+ * Verifies at least one authoritative GitHub repository DOM marker exists
+ * before injecting UI, preventing false mounts on future marketing /a/b pages.
+ */
+export function hasGitHubRepoDomSignals(doc: Document = document): boolean {
+  return Boolean(
+    doc.querySelector('meta[name="octolytics-dimension-repository_nwo"]') ||
+      doc.querySelector('#repository-container-header') ||
+      doc.querySelector('ul.pagehead-actions')
+  );
+}
+
+/**
+ * Best-effort extraction of the active branch/ref name from GitHub repository DOM
+ * (e.g., "main", "canary") for contextual display in the Popover header.
+ */
+export function extractBranchNameFromDom(doc: Document = document): string | null {
+  const selectors = [
+    '#branch-select-menu summary .css-truncate-target',
+    '#branch-select-menu summary span[data-menu-button]',
+    'button[data-hotkey="w"] span[data-component="text"]',
+    'button[aria-label*="branch"] span',
+    '[data-testid="anchor-button"] span[data-component="text"]',
+  ];
+
+  for (const selector of selectors) {
+    const el = doc.querySelector(selector);
+    const text = el?.textContent?.trim();
+    if (text && text.length > 0 && text.length <= 64 && !/\s/.test(text)) {
+      return text;
+    }
+  }
+
+  return null;
+}

@@ -1,52 +1,58 @@
 import type { ToolEntry } from './config';
-import type { FileContext, RepositoryContext } from './types';
+import type { CustomToolEntry, FileContext, RepositoryContext } from './types';
+import { isSafeHttpUrl } from './urlValidator';
 
 /**
- * Generates a tool URL by replacing placeholders with context values
- * 支持 {owner}, {repo}, {ref}, {filepath} 占位符，并保留查询参数和哈希
- * Supports {owner}, {repo}, {ref}, {filepath} placeholders, preserves query and hash
- *
- * @param tool - Tool configuration with URL template
- * @param context - Repository or file context
- * @returns Generated URL with placeholders replaced
- *
- * @example
- * // Repository context (basic)
- * const tool = { name: 'GitHub.dev', urlTemplate: 'https://github.dev/{owner}/{repo}', order: 1 };
- * const context = { owner: 'microsoft', repo: 'vscode', currentUrl: '...' };
- * generateToolUrl(tool, context); // 'https://github.dev/microsoft/vscode'
- *
- * @example
- * // File context (with ref and filepath)
- * const tool = { name: 'githistory', urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}', order: 9 };
- * const context = { owner: 'microsoft', repo: 'vscode', ref: 'main', filePath: 'README.md', ... };
- * generateToolUrl(tool, context); // 'https://github.githistory.xyz/microsoft/vscode/blob/main/README.md'
+ * Minimal shape accepted by generateToolUrl (supports both built-in and custom tools)
  */
-export function generateToolUrl(tool: ToolEntry, context: RepositoryContext | FileContext): string {
-  let url = tool.urlTemplate
-    .replace('{owner}', encodeURIComponent(context.owner))
-    .replace('{repo}', encodeURIComponent(context.repo));
+export type UrlTemplateTool = Pick<ToolEntry | CustomToolEntry, 'urlTemplate'>;
 
-  // 如果是文件上下文，替换 {ref} 和 {filepath}
-  // If file context, replace {ref} and {filepath} placeholders
+function replaceAllLiteral(source: string, token: string, replacement: string): string {
+  return source.split(token).join(replacement);
+}
+
+/**
+ * Generates a safe tool URL by replacing placeholders with context values.
+ * Supports {owner}, {repo}, {ref}, {filepath} placeholders (all occurrences),
+ * prevents double encoding on filePath, and preserves query/hash for file-aware templates.
+ */
+export function generateToolUrl(
+  tool: UrlTemplateTool,
+  context: RepositoryContext | FileContext
+): string {
+  const template = tool.urlTemplate.trim();
+  const hasFilePlaceholders = template.includes('{ref}') || template.includes('{filepath}');
+
+  let url = replaceAllLiteral(template, '{owner}', encodeURIComponent(context.owner));
+  url = replaceAllLiteral(url, '{repo}', encodeURIComponent(context.repo));
+
   if ('ref' in context && 'filePath' in context) {
-    // ref 需要编码（可能包含特殊字符）
-    // Encode ref (may contain special characters like branch names with slashes)
-    url = url.replace('{ref}', encodeURIComponent(context.ref));
+    url = replaceAllLiteral(url, '{ref}', encodeURIComponent(context.ref));
+    // filePath is already URL-encoded from pathname; avoid double encoding
+    url = replaceAllLiteral(url, '{filepath}', context.filePath);
 
-    // filePath 已经是 URL 编码形式，直接使用（不进行二次编码）
-    // filePath is already URL-encoded, use as-is (no double encoding)
-    url = url.replace('{filepath}', context.filePath);
-
-    // 附加查询参数和哈希（如果存在）
-    // Append query and hash if present
-    if (context.query) {
-      url += context.query;
-    }
-    if (context.hash) {
-      url += context.hash;
+    // Append query & hash only for templates referencing file path/ref
+    if (hasFilePlaceholders) {
+      if (context.query) {
+        url += context.query;
+      }
+      if (context.hash) {
+        url += context.hash;
+      }
     }
   }
 
   return url;
+}
+
+/**
+ * Generates a tool URL and enforces strict http/https safety before returning.
+ * Returns null if the template or resolved URL is unsafe.
+ */
+export function generateSafeToolUrl(
+  tool: UrlTemplateTool,
+  context: RepositoryContext | FileContext
+): string | null {
+  const url = generateToolUrl(tool, context);
+  return isSafeHttpUrl(url) ? url : null;
 }
