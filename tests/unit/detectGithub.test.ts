@@ -160,6 +160,140 @@ describe('detectGithub', () => {
       expect(parseGitHubUrl('https://github.com')).toBeNull();
     });
 
+    it('returns null for reserved GitHub namespaces', () => {
+      // GitHub Copilot pages
+      expect(
+        parseGitHubUrl('https://github.com/copilot/c/e0e0801e-3fb8-4f30-af19-eff221ede32d')
+      ).toBeNull();
+      expect(parseGitHubUrl('https://github.com/copilot/settings')).toBeNull();
+
+      // Settings pages
+      expect(parseGitHubUrl('https://github.com/settings/profile')).toBeNull();
+      expect(parseGitHubUrl('https://github.com/settings/security')).toBeNull();
+
+      // Feature pages
+      expect(parseGitHubUrl('https://github.com/features/copilot')).toBeNull();
+      expect(parseGitHubUrl('https://github.com/features/actions')).toBeNull();
+
+      // Organization pages
+      expect(parseGitHubUrl('https://github.com/orgs/github/teams')).toBeNull();
+      expect(parseGitHubUrl('https://github.com/organizations/github')).toBeNull();
+
+      // Marketplace pages
+      expect(parseGitHubUrl('https://github.com/marketplace/actions/checkout')).toBeNull();
+
+      // Topics pages
+      expect(parseGitHubUrl('https://github.com/topics/javascript')).toBeNull();
+
+      // Sponsors pages
+      expect(parseGitHubUrl('https://github.com/sponsors/octocat')).toBeNull();
+
+      // Apps pages
+      expect(parseGitHubUrl('https://github.com/apps/github-actions')).toBeNull();
+
+      // Search pages
+      expect(parseGitHubUrl('https://github.com/search/advanced')).toBeNull();
+
+      // Codespaces pages
+      expect(parseGitHubUrl('https://github.com/codespaces/new')).toBeNull();
+    });
+
+    it('handles reserved namespaces case-insensitively', () => {
+      expect(parseGitHubUrl('https://github.com/COPILOT/c/abc123')).toBeNull();
+      expect(parseGitHubUrl('https://github.com/Settings/profile')).toBeNull();
+      expect(parseGitHubUrl('https://github.com/FEATURES/actions')).toBeNull();
+    });
+
+    it('returns null for 2025-2026 reserved GitHub namespaces and case variants', () => {
+      const reserved = [
+        'education',
+        'skills',
+        'advisories',
+        'mcp',
+        'solutions',
+        'resources',
+        'community',
+        'open-source',
+        'docs',
+        'git-guides',
+        'customer-success',
+        'why-github',
+        'mobile',
+        'sitemap',
+        'github-copilot',
+      ];
+
+      for (const ns of reserved) {
+        expect(parseGitHubUrl(`https://github.com/${ns}/explore`)).toBeNull();
+        expect(parseGitHubUrl(`https://github.com/${ns.toUpperCase()}/explore`)).toBeNull();
+      }
+    });
+
+    it('does not treat real repositories as reserved namespaces', () => {
+      expect(parseGitHubUrl('https://github.com/octocat/copilot')).toEqual({
+        owner: 'octocat',
+        repo: 'copilot',
+        currentUrl: 'https://github.com/octocat/copilot',
+      });
+      expect(parseGitHubUrl('https://github.com/user/settings')).toEqual({
+        owner: 'user',
+        repo: 'settings',
+        currentUrl: 'https://github.com/user/settings',
+      });
+      expect(parseGitHubUrl('https://github.com/github/docs')).toEqual({
+        owner: 'github',
+        repo: 'docs',
+        currentUrl: 'https://github.com/github/docs',
+      });
+    });
+
+    it('strips query and hash from owner/repo segments', () => {
+      expect(parseGitHubUrl('https://github.com/microsoft/vscode?tab=readme-ov-file')).toEqual({
+        owner: 'microsoft',
+        repo: 'vscode',
+        currentUrl: 'https://github.com/microsoft/vscode?tab=readme-ov-file',
+      });
+      expect(
+        parseGitHubUrl('https://github.com/microsoft/vscode?tab=readme-ov-file#readme')
+      ).toEqual({
+        owner: 'microsoft',
+        repo: 'vscode',
+        currentUrl: 'https://github.com/microsoft/vscode?tab=readme-ov-file#readme',
+      });
+      expect(parseGitHubUrl('https://github.com/owner/repo#readme')).toEqual({
+        owner: 'owner',
+        repo: 'repo',
+        currentUrl: 'https://github.com/owner/repo#readme',
+      });
+    });
+
+    it('parses repository names with dots and hyphens', () => {
+      expect(parseGitHubUrl('https://github.com/vercel/next.js')).toEqual({
+        owner: 'vercel',
+        repo: 'next.js',
+        currentUrl: 'https://github.com/vercel/next.js',
+      });
+      expect(parseGitHubUrl('https://github.com/owner/my-repo')).toEqual({
+        owner: 'owner',
+        repo: 'my-repo',
+        currentUrl: 'https://github.com/owner/my-repo',
+      });
+    });
+
+    it('returns null for malformed URLs, empty segments, and non-http protocols', () => {
+      expect(parseGitHubUrl('not a url')).toBeNull();
+      expect(parseGitHubUrl('https://github.com/microsoft//vscode')).toBeNull();
+      expect(parseGitHubUrl('ftp://github.com/microsoft/vscode')).toBeNull();
+    });
+
+    it('handles trailing slashes without changing currentUrl', () => {
+      expect(parseGitHubUrl('https://github.com/microsoft/vscode/')).toEqual({
+        owner: 'microsoft',
+        repo: 'vscode',
+        currentUrl: 'https://github.com/microsoft/vscode/',
+      });
+    });
+
     it('handles www subdomain', () => {
       const result = parseGitHubUrl('https://www.github.com/microsoft/vscode');
 
@@ -404,6 +538,24 @@ describe('detectGithub', () => {
         hash: null,
         currentUrl: 'https://github.com/owner/repo/blob/main/DEMO.IPYNB',
       });
+    });
+
+    it('returns null for reserved namespaces even with blob paths', () => {
+      expect(parseGitHubFileUrl('https://github.com/docs/guide/blob/main/README.md')).toBeNull();
+      expect(parseGitHubFileUrl('https://github.com/copilot/c/blob/main/file.ts')).toBeNull();
+      expect(parseGitHubFileUrl('https://github.com/education/explore/blob/main/x.md')).toBeNull();
+      expect(parseGitHubFileUrl('https://github.com/DOCS/guide/blob/main/README.md')).toBeNull();
+    });
+
+    it('returns null for oversized owner or repo on file URLs', () => {
+      const longOwner = 'a'.repeat(40);
+      const longRepo = 'r'.repeat(101);
+      expect(
+        parseGitHubFileUrl(`https://github.com/${longOwner}/repo/blob/main/file.ts`)
+      ).toBeNull();
+      expect(
+        parseGitHubFileUrl(`https://github.com/owner/${longRepo}/blob/main/file.ts`)
+      ).toBeNull();
     });
   });
 });
