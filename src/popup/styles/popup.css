@@ -47,7 +47,7 @@
   --gs-disabled-name: #b1bac4;
   --gs-disabled-sub: #9da7b3;
   --gs-accent: #1f6feb;
-  --gs-accent-hover: #388bfd;
+  --gs-accent-hover: #1858c7;
   --gs-accent-text: #79c0ff;
   --gs-accent-subtle: rgba(56, 139, 253, 0.16);
   --gs-accent-border: rgba(88, 166, 255, 0.5);
@@ -657,6 +657,7 @@ body {
 
 .gs-btn-primary:hover {
   background: var(--gs-accent-hover);
+  box-shadow: inset 0 0 0 1px rgba(121, 192, 255, 0.45);
 }
 
 .gs-btn-secondary {

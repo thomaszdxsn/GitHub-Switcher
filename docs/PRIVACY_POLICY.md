@@ -13,7 +13,10 @@ GitHub Switcher is committed to protecting your privacy. The extension processes
 **We do NOT collect any user data.**
 
 - All URL parsing (`{owner}`, `{repo}`, `{ref}`, `{filepath}`), custom template validation, and theme matching run client-side inside your browser.
-- When you explicitly navigate to a destination tool (by clicking a launcher item, clicking **Save & Launch** in the Quick-Add drawer, or clicking **Test Link** in Options), your browser opens that destination URL directly—passing only the repository/file path components embedded in the URL template to the third-party or user-configured service you chose to open.
+- When you explicitly navigate to a destination tool (by clicking a launcher item or clicking **Save & Launch** in the Quick-Add drawer), your browser opens that destination URL directly:
+  - For repository-level tools (`{owner}`, `{repo}`), only `{owner}` and `{repo}` are substituted—query strings and URL fragments from the current GitHub page are **not** forwarded.
+  - For file-aware tools (`{ref}`, `{filepath}`), unless the template uses an embedded hash wrapper (e.g. `#https://...`), non-conflicting `query` parameters from the current GitHub file URL (with the tool template's own query parameters taking precedence on key conflicts) and the current `#fragment` (only when the template defines no `#fragment` of its own) may also be merged into the destination URL. Note that `#fragment` values are processed client-side by the destination page's browser scripts rather than sent in the HTTP request itself.
+- In Options (**Test Link**) and non-file Quick-Add sample previews, the extension uses a static public sample repository (`vercel/next.js`) strictly for URL format previewing—it never reads your private repositories or account credentials.
 
 ## Permissions Explained
 
@@ -48,7 +51,7 @@ GitHub Switcher is committed to protecting your privacy. The extension processes
 Users can define custom URL templates (such as Sourcegraph, Gitpod, OpenGrok, or internal documentation portals) using `{owner}`, `{repo}`, `{ref}`, and `{filepath}` placeholders.
 
 - Custom templates are stored in `chrome.storage.sync` and validated strictly to allow only `https://` and `http://` protocols (rejecting `javascript:`, `data:`, `vbscript:`, `file:`, credentials, and control characters).
-- Target URLs are never fetched or opened in the background; navigation occurs only when you explicitly click a launcher item, click **Save & Launch** in Quick-Add, or click **Test Link** in Options.
+- Target URLs are never fetched or opened in the background; navigation occurs only when you explicitly click a launcher item, click **Save & Launch** in Quick-Add, or click **Test Link** in Options (which opens a preview built from the static sample repository `vercel/next.js`, never your active private repository).
 
 ## Third-Party Services
 

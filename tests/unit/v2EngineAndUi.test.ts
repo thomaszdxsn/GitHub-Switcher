@@ -612,6 +612,7 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         expect(qaSave.textContent).toContain('Save & Add');
         qaSave.click();
         await new Promise((r) => setTimeout(r, 20));
+        expect(shadow?.textContent).toContain('available on matching file pages');
       }
 
       // Quick-Add Save error state + valid Launch on repo root (openInNewTab: false)
@@ -710,6 +711,50 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
       expect(trigger.canUpgradeToHeader()).toBe(true);
 
       trigger.unmount();
+    });
+
+    it('auto-recovers detached RepoTrigger on same URL, upgrades late header without Turbo, and settles cancelled waits (R2-P1-01)', async () => {
+      Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+
+      // 1. Cancelled wait settles cleanly on unmount (no dangling Promise)
+      const waitTrigger = new RepoTrigger();
+      const pendingMount = waitTrigger.mount('header-pill', 'dark');
+      waitTrigger.unmount();
+      await expect(pendingMount).resolves.toBeDefined();
+
+      // 2. Late-arriving header upgrades edge-capsule automatically without Turbo event
+      vi.useFakeTimers();
+      const lateTrigger = new RepoTrigger();
+      const remountSpy = vi.fn();
+      lateTrigger.onRemount(remountSpy);
+      const latePromise = lateTrigger.mount('header-pill', 'dark');
+      await vi.advanceTimersByTimeAsync(520);
+      expect(await latePromise).toBe('edge-capsule');
+
+      const lateHeader = document.createElement('ul');
+      lateHeader.setAttribute('data-testid', 'repo-header-actions');
+      lateHeader.innerHTML = '<li><button>Star</button></li>';
+      document.body.appendChild(lateHeader);
+      await vi.advanceTimersByTimeAsync(120);
+      expect(lateTrigger.getActivePlacement()).toBe('header-pill');
+      expect(lateHeader.querySelector('#__github-switcher-trigger-host')).not.toBeNull();
+
+      // 3. Simulated GitHub React hydration deletes our trigger node on the same URL -> auto-recovers!
+      lateHeader.querySelector('[data-gs-trigger="header-pill"]')?.remove();
+      expect(lateTrigger.isMounted()).toBe(false);
+      await vi.advanceTimersByTimeAsync(120);
+      expect(lateTrigger.isMounted()).toBe(true);
+      expect(lateHeader.querySelector('#__github-switcher-trigger-host')).not.toBeNull();
+      expect(remountSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+      // 4. Whole header container removed -> falls back cleanly to edge-capsule so user never loses entry
+      lateHeader.remove();
+      await vi.advanceTimersByTimeAsync(120);
+      expect(lateTrigger.isMounted()).toBe(true);
+      expect(lateTrigger.getActivePlacement()).toBe('edge-capsule');
+
+      lateTrigger.unmount();
+      vi.useRealTimers();
     });
   });
 
@@ -1082,6 +1127,23 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         'https://draft.example.com/{owner}/{repo}'
       );
 
+      // R2-P2-01: Focus on non-id action button (Pin / Move / Segmented) survives external storage sync
+      const pinBtn = root.querySelector<HTMLButtonElement>(
+        '[data-action="pin-tool"][data-tool-id="deepwiki"]'
+      );
+      pinBtn?.focus();
+      store = { ...store, triggerPlacement: 'edge-capsule' };
+      for (const listener of storageListeners) {
+        listener(
+          { triggerPlacement: { oldValue: 'header-pill', newValue: 'edge-capsule' } },
+          'sync'
+        );
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      const focusedAfter = document.activeElement as HTMLElement | null;
+      expect(focusedAfter?.dataset.action).toBe('pin-tool');
+      expect(focusedAfter?.dataset.toolId).toBe('deepwiki');
+
       controller.unmount();
     });
 
@@ -1237,13 +1299,38 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         ?.click();
       expect(optRoot.querySelector<HTMLSelectElement>('#gs-custom-condition')?.value).toBe('file');
 
-      // Storage rejection displays error toast without crashing
+      // Storage rejection displays error toast and reloads committed state across controls
       vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Quota exceeded'));
       optRoot
         .querySelector<HTMLButtonElement>('[data-action="set-open-tab"][data-value="false"]')
         ?.click();
       await new Promise((r) => setTimeout(r, 20));
       expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Quota exceeded');
+
+      vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Worker unavailable'));
+      optRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-action="set-placement"][data-value="edge-capsule"]'
+        )
+        ?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Worker unavailable');
+
+      vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Theme fail'));
+      optRoot
+        .querySelector<HTMLButtonElement>('[data-action="set-theme"][data-value="dark"]')
+        ?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Theme fail');
+
+      vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Move fail'));
+      optRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-action="move-builtin"][data-builtin-id="github-dev"][data-dir="down"]'
+        )
+        ?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Move fail');
 
       // Non-repo dark mode in Popup with 0 custom tools
       mountPopupView(
@@ -1261,6 +1348,56 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         }
       );
       expect(container.textContent).toContain('9 built-in');
+
+      // R2-P2-01: Popup preserves active control focus & scrollTop across sync re-renders
+      const repoTools = resolveToolsForContext(cloneDefaultPreferencesV2(), repoCtx, null);
+      const popupHandlers = {
+        onLaunchTool: vi.fn(),
+        onToggleNewTab: vi.fn(),
+        onOpenOptions: vi.fn(),
+        onOpenGitHub: vi.fn(),
+      };
+      mountPopupView(
+        container,
+        {
+          preferences: cloneDefaultPreferencesV2(),
+          context: {
+            repoContext: repoCtx,
+            fileContext: null,
+            branchOrRef: 'main',
+            resolvedTheme: 'light',
+            toolStates: repoTools,
+          },
+          theme: 'light',
+        },
+        popupHandlers
+      );
+      const popupBody = container.querySelector<HTMLElement>('.gs-popup-body');
+      if (popupBody) popupBody.scrollTop = 96;
+      const addBtn = container.querySelector<HTMLButtonElement>('[data-action="open-add-custom"]');
+      addBtn?.focus();
+      expect(document.activeElement).toBe(addBtn);
+
+      // Re-render in Dark mode (simulating external theme change)
+      mountPopupView(
+        container,
+        {
+          preferences: { ...cloneDefaultPreferencesV2(), themeMode: 'dark' },
+          context: {
+            repoContext: repoCtx,
+            fileContext: null,
+            branchOrRef: 'main',
+            resolvedTheme: 'dark',
+            toolStates: repoTools,
+          },
+          theme: 'dark',
+        },
+        popupHandlers
+      );
+      expect((document.activeElement as HTMLElement | null)?.dataset.action).toBe(
+        'open-add-custom'
+      );
+      expect(container.querySelector<HTMLElement>('.gs-popup-body')?.scrollTop).toBe(96);
 
       ctrl.unmount();
     });

@@ -29,8 +29,16 @@ export function encodeOnce(value: string, options?: { preserveSlashes?: boolean 
       i += 1;
       continue;
     }
-    result += encodeURIComponent(ch);
-    i += 1;
+    // Read full Unicode code point so non-BMP surrogate pairs (e.g. emoji) never split and throw URIError
+    const codePoint = value.codePointAt(i);
+    if (codePoint === undefined) {
+      i += 1;
+      continue;
+    }
+    const step = codePoint > 0xffff ? 2 : 1;
+    const grapheme = value.slice(i, i + step);
+    result += encodeURIComponent(grapheme);
+    i += step;
   }
 
   return result;

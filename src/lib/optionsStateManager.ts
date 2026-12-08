@@ -52,6 +52,17 @@ export async function saveBuiltinToolOrder(order: BuiltinToolId[]): Promise<User
 }
 
 /**
+ * Atomically moves a built-in tool up or down against the SW's latest committed order
+ */
+export async function moveBuiltinTool(
+  toolId: BuiltinToolId,
+  direction: 'up' | 'down'
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'move_builtin_tool', toolId, direction });
+  return result.preferences;
+}
+
+/**
  * Enables or disables a built-in tool via serialized background write queue
  */
 export async function toggleBuiltinToolEnabled(
@@ -138,5 +149,16 @@ export async function toggleCustomToolEnabled(
  */
 export async function reorderCustomTools(orderedIds: string[]): Promise<UserPreferencesV2> {
   const result = await executeStorageMutation({ op: 'reorder_custom_tools', orderedIds });
+  return result.preferences;
+}
+
+/**
+ * Atomically moves a custom tool up or down against the SW's latest committed list
+ */
+export async function moveCustomTool(
+  id: string,
+  direction: 'up' | 'down'
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'move_custom_tool', id, direction });
   return result.preferences;
 }

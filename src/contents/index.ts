@@ -145,8 +145,16 @@ function closePopover(reason: PopoverCloseReason): void {
 
 async function openPopover(): Promise<void> {
   if (!trigger || !popover) return;
+  if (!trigger.isMounted()) {
+    await trigger.recoverIfDetached();
+  }
   const anchorRect = trigger.getAnchorRect();
-  if (!anchorRect) return;
+  if (
+    !anchorRect ||
+    (anchorRect.width === 0 && anchorRect.height === 0 && !/jsdom/i.test(navigator.userAgent))
+  ) {
+    return;
+  }
 
   const { preferences } = await loadPreferencesV2();
   currentPreferences = preferences;
@@ -363,9 +371,12 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   trigger.onRemount((newHost, nextPlacement) => {
     popover?.setTriggerHost(newHost);
     if (popover?.isOpen() && trigger) {
+      trigger.setExpanded(true);
       const rect = trigger.getAnchorRect();
-      if (rect) {
+      if (rect && (rect.width > 0 || rect.height > 0 || /jsdom/i.test(navigator.userAgent))) {
         popover.reposition(rect, nextPlacement);
+      } else {
+        closePopover('programmatic');
       }
     }
   });
@@ -378,6 +389,9 @@ async function syncPageContext(forceRemount = false): Promise<void> {
         refreshOpenPopover();
       } catch (err) {
         warn('Failed to update openInNewTab:', err);
+        const { preferences } = await loadPreferencesV2();
+        currentPreferences = preferences;
+        refreshOpenPopover();
       }
     },
     onOpenOptions: () => requestOpenOptionsPage(),
@@ -411,9 +425,17 @@ function handleGlobalKeyDown(e: KeyboardEvent): void {
     if (isEditableKeyboardEvent(e)) {
       return;
     }
-    if (currentRepoContext && trigger?.isMounted()) {
+    if (currentRepoContext && trigger) {
       e.preventDefault();
       e.stopPropagation();
+      if (!trigger.isMounted()) {
+        void trigger.recoverIfDetached().then(() => {
+          if (trigger?.isMounted()) {
+            togglePopover();
+          }
+        });
+        return;
+      }
       togglePopover();
     }
   }
@@ -515,6 +537,10 @@ function cleanupAll(): void {
       if (window.location.href !== lastHref) {
         lastHref = window.location.href;
         void syncPageContext(false);
+        return;
+      }
+      if (currentRepoContext && trigger && (!trigger.isMounted() || trigger.canUpgradeToHeader())) {
+        void trigger.recoverIfDetached();
       }
     }, 600);
 

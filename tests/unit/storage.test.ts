@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleBackgroundMessage } from '@/background';
+import { clearBackgroundMutationCacheForTests, handleBackgroundMessage } from '@/background';
 import { DEFAULT_BUILTIN_ORDER, DEFAULT_PINNED_TOOL_IDS } from '@/lib/config';
 import {
   DEFAULT_PREFERENCES_V2,
@@ -10,7 +10,6 @@ import {
   MAX_SYNC_STORAGE_BYTES,
   migratePreferences,
   runSerializedStorageMutationLocally,
-  savePreferencesV2,
   toLegacyPreferencesView,
   updatePreferencesV2,
   validateSyncStorageQuota,
@@ -66,6 +65,7 @@ function createMockSyncStorage(
 describe('storage v2, serialized write queue, and lossless v1->v2 migration', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearBackgroundMutationCacheForTests();
   });
 
   it('returns fresh v2 defaults for empty storage', () => {
@@ -183,24 +183,43 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
     expect(result.preferences.customTools).toHaveLength(MAX_CUSTOM_TOOLS);
   });
 
-  it('blocks saving preferences that exceed chrome.storage.sync safe byte quota', async () => {
-    createMockSyncStorage();
-    const hugeTools = Array.from({ length: 20 }, (_, i) => ({
+  it('blocks saving preferences that exceed chrome.storage.sync safe byte quota via serialized reducer', async () => {
+    const hugeTools = Array.from({ length: 19 }, (_, i) => ({
       id: `custom:${i}`,
       name: `Tool ${i}`,
       subtitle: 'S'.repeat(60),
-      urlTemplate: `https://example.com/${'a'.repeat(380)}/{owner}/{repo}`,
+      urlTemplate: `https://example.com/${'a'.repeat(350)}/{owner}/{repo}`,
       enabled: true,
     }));
 
     const oversized: UserPreferencesV2 = {
       ...DEFAULT_PREFERENCES_V2,
-      customTools: hugeTools,
+      customTools: [
+        ...hugeTools,
+        {
+          id: 'custom:19',
+          name: 'Tool 19',
+          subtitle: 'S'.repeat(60),
+          urlTemplate: `https://example.com/${'a'.repeat(380)}/{owner}/{repo}`,
+          enabled: true,
+        },
+      ],
     };
 
     expect(estimatePreferencesBytes(oversized)).toBeGreaterThan(MAX_SYNC_STORAGE_BYTES);
     expect(validateSyncStorageQuota(oversized).ok).toBe(false);
-    await expect(savePreferencesV2(oversized)).rejects.toThrow(/Storage quota exceeded/);
+
+    createMockSyncStorage({ ...DEFAULT_PREFERENCES_V2, customTools: hugeTools });
+    await expect(
+      runSerializedStorageMutationLocally({
+        op: 'add_custom_tool',
+        input: {
+          name: 'Tool 19',
+          subtitle: 'S'.repeat(60),
+          urlTemplate: `https://example.com/${'a'.repeat(380)}/{owner}/{repo}`,
+        },
+      })
+    ).rejects.toThrow(/Storage quota exceeded/);
   });
 
   it('writes minimal field patches on updatePreferencesV2 and preserves legacy view helper', async () => {
@@ -362,17 +381,13 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
     ).toBe(false);
   });
 
-  it('falls back to local serialized queue when runtime.sendMessage reports lastError or rejects response', async () => {
-    const mock = createMockSyncStorage({
-      openInNewTab: false,
-      enabledTools: [1, 2, 3],
-      toolOrder: [3, 2, 1, 4, 5, 6, 7, 8, 9],
-    });
-    // Simulate sendMessage failing with lastError -> falls back cleanly to local serialized queue
+  it('fails closed on runtime.sendMessage errors without writing locally and deduplicates idempotent SW retries (R2-P1-02)', async () => {
+    const mock = createMockSyncStorage({ ...DEFAULT_PREFERENCES_V2 });
+    // Simulate persistent SW messaging error -> MUST fail closed and NEVER touch chrome.storage.sync.set directly
     Object.defineProperty(chrome.runtime, 'sendMessage', {
       value: vi.fn((_msg: unknown, cb: (resp: unknown) => void) => {
         Object.defineProperty(chrome.runtime, 'lastError', {
-          value: { message: 'Could not establish connection' },
+          value: { message: 'Could not establish connection. Receiving end does not exist.' },
           configurable: true,
         });
         cb(undefined);
@@ -384,10 +399,29 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
       configurable: true,
     });
 
-    const migrated = await executeStorageMutation({ op: 'ensure_migrated' });
-    expect(migrated.preferences.schemaVersion).toBe(2);
-    expect(migrated.preferences.openInNewTab).toBe(false);
-    expect(mock.set).toHaveBeenCalled();
+    await expect(
+      executeStorageMutation({ op: 'update_general', patch: { themeMode: 'dark' } })
+    ).rejects.toThrow(/Could not save settings/);
+    expect(mock.set).not.toHaveBeenCalled();
+
+    // Simulate idempotent SW deduplication: same mutationId delivered twice adds custom tool ONLY ONCE
+    const resp1 = vi.fn();
+    const resp2 = vi.fn();
+    const msg = {
+      type: 'GS_STORAGE_MUTATE',
+      mutationId: 'm-idempotent-1',
+      mutation: {
+        op: 'add_custom_tool' as const,
+        input: { name: 'OnceOnly', urlTemplate: 'https://once.example.com/{owner}/{repo}' },
+      },
+    };
+    handleBackgroundMessage(msg, {} as chrome.runtime.MessageSender, resp1);
+    handleBackgroundMessage(msg, {} as chrome.runtime.MessageSender, resp2);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(resp1).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    expect(resp2).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    const loaded = await loadPreferencesV2();
+    expect(loaded.preferences.customTools.filter((t) => t.name === 'OnceOnly')).toHaveLength(1);
 
     // Simulate explicit { ok: false, error } from background SW -> throws directly
     Object.defineProperty(chrome.runtime, 'sendMessage', {
@@ -399,6 +433,70 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
     await expect(
       executeStorageMutation({ op: 'update_general', patch: { themeMode: 'dark' } })
     ).rejects.toThrow('Background rejected mutation');
+    // Empty response from SW fails closed without local write
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn((_msg: unknown, cb: (resp: unknown) => void) => {
+        cb(null);
+      }),
+      configurable: true,
+    });
+    await expect(
+      executeStorageMutation({ op: 'update_general', patch: { themeMode: 'light' } })
+    ).rejects.toThrow(/Empty response/);
+
+    // Thrown sendMessage fails closed without local write
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn(() => {
+        throw new Error('Context invalidated');
+      }),
+      configurable: true,
+    });
+    await expect(
+      executeStorageMutation({ op: 'update_general', patch: { themeMode: 'light' } })
+    ).rejects.toThrow(/Context invalidated/);
+  });
+
+  it('applies atomic move_builtin_tool and move_custom_tool intents against latest SW state (R2-P1-02)', async () => {
+    createMockSyncStorage({ ...DEFAULT_PREFERENCES_V2 }, { wireBackground: true });
+    // Out-of-bounds move up on first item is a clean no-op
+    const noopBuiltin = await executeStorageMutation({
+      op: 'move_builtin_tool',
+      toolId: 'github-dev',
+      direction: 'up',
+    });
+    expect(noopBuiltin.preferences.builtinOrder[0]).toBe('github-dev');
+
+    const movedBuiltin = await executeStorageMutation({
+      op: 'move_builtin_tool',
+      toolId: 'github-dev',
+      direction: 'down',
+    });
+    expect(movedBuiltin.preferences.builtinOrder[1]).toBe('github-dev');
+
+    const a = await executeStorageMutation({
+      op: 'add_custom_tool',
+      input: { name: 'First', urlTemplate: 'https://first.example.com/{owner}/{repo}' },
+    });
+    const b = await executeStorageMutation({
+      op: 'add_custom_tool',
+      input: { name: 'Second', urlTemplate: 'https://second.example.com/{owner}/{repo}' },
+    });
+    const noopCustom = await executeStorageMutation({
+      op: 'move_custom_tool',
+      id: a.meta?.created?.id as string,
+      direction: 'up',
+    });
+    expect(noopCustom.preferences.customTools[0].id).toBe(a.meta?.created?.id);
+
+    const movedCustom = await executeStorageMutation({
+      op: 'move_custom_tool',
+      id: b.meta?.created?.id as string,
+      direction: 'up',
+    });
+    expect(movedCustom.preferences.customTools.map((t) => t.id)).toEqual([
+      b.meta?.created?.id,
+      a.meta?.created?.id,
+    ]);
   });
 
   it('gracefully falls back to defaults when chrome.storage.sync throws', async () => {

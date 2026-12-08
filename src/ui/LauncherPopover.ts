@@ -18,7 +18,11 @@ import type {
   TriggerPlacement,
 } from '@/lib/types';
 import { generateSafeToolUrl } from '@/lib/urlGenerator';
-import { ALLOWED_PLACEHOLDERS, validateCustomUrlTemplate } from '@/lib/urlValidator';
+import {
+  ALLOWED_PLACEHOLDERS,
+  hasControlCharacters,
+  validateCustomUrlTemplate,
+} from '@/lib/urlValidator';
 
 export interface PopoverRenderData {
   repoContext: RepositoryContext;
@@ -69,6 +73,7 @@ const POPOVER_STYLES = `
     --gs-disabled-name: #B1BAC4;
     --gs-disabled-sub: #9DA7B3;
     --gs-accent: #1F6FEB;
+    --gs-accent-hover: #1858C7;
     --gs-accent-ring: #388BFD;
     --gs-accent-text: #79C0FF;
     --gs-accent-subtle: rgba(56, 139, 253, 0.16);
@@ -101,6 +106,7 @@ const POPOVER_STYLES = `
     --gs-disabled-name: #424A53;
     --gs-disabled-sub: #57606A;
     --gs-accent: #0969DA;
+    --gs-accent-hover: #0860CA;
     --gs-accent-ring: #0969DA;
     --gs-accent-text: #0969DA;
     --gs-accent-subtle: #DDF4FF;
@@ -816,7 +822,8 @@ const POPOVER_STYLES = `
   }
 
   .gs-primary-btn:hover:not(:disabled) {
-    filter: brightness(1.08);
+    background: var(--gs-accent-hover);
+    box-shadow: inset 0 0 0 1px rgba(121, 192, 255, 0.45);
   }
 
   .gs-primary-btn:focus-visible {
@@ -1361,9 +1368,9 @@ export class LauncherPopover {
       if (!nameInput || !templateInput || !previewBox || !saveBtn || !this.currentData) return;
 
       const name = nameInput.value.trim();
-      const rawTemplate = templateInput.value.trim();
+      const rawTemplate = templateInput.value;
 
-      if (!rawTemplate) {
+      if (!rawTemplate.trim() && !hasControlCharacters(rawTemplate)) {
         previewBox.className = 'gs-preview-box';
         previewBox.textContent = 'Enter an https:// or http:// URL template to preview';
         saveBtn.textContent = 'Save & Launch';
@@ -1379,11 +1386,12 @@ export class LauncherPopover {
         return;
       }
 
+      const cleanTemplate = rawTemplate.trim();
       const activeCtx = this.currentData.fileContext || this.currentData.repoContext;
       const canLaunchNow = !result.usesFilePlaceholders || Boolean(this.currentData.fileContext);
 
       if (canLaunchNow) {
-        const liveUrl = generateSafeToolUrl({ urlTemplate: rawTemplate }, activeCtx);
+        const liveUrl = generateSafeToolUrl({ urlTemplate: cleanTemplate }, activeCtx);
         previewBox.className = 'gs-preview-box gs-preview-box--valid';
         previewBox.textContent = `Live preview: ${(liveUrl || result.previewUrl || '').replace(/^https?:\/\//, '')}`;
         saveBtn.textContent = 'Save & Launch';
@@ -1417,18 +1425,19 @@ export class LauncherPopover {
     saveBtn?.addEventListener('click', async () => {
       if (!nameInput || !templateInput || !previewBox || !this.currentData) return;
       const name = nameInput.value.trim();
-      const urlTemplate = templateInput.value.trim();
-      const validation = validateCustomUrlTemplate(urlTemplate);
+      const rawTemplate = templateInput.value;
+      const validation = validateCustomUrlTemplate(rawTemplate);
       if (!name || !validation.valid) {
         updateValidation();
         return;
       }
+      const urlTemplate = rawTemplate.trim();
 
       saveBtn.disabled = true;
       try {
         await addCustomTool({
           name,
-          urlTemplate,
+          urlTemplate: rawTemplate,
           requiresFilePath: validation.usesFilePlaceholders,
           enabled: true,
         });
@@ -1450,7 +1459,7 @@ export class LauncherPopover {
           }
           this.callbacks?.onClose('launch');
         } else {
-          this.inlineNotice = `Saved "${name}" — opens automatically on file pages.`;
+          this.inlineNotice = `Saved "${name}" — available on matching file pages.`;
           this.viewMode = 'list';
           this.render();
           this.shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.focus();

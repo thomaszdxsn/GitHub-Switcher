@@ -107,7 +107,7 @@ function renderRepoDetectedHtml(
         badgeHtml = '<span class="gs-pill gs-pill--ready gs-pinned-badge">Ready</span>';
       }
 
-      return `<button type="button" class="${cardClasses}"${urlAttr}${isDisabled ? ' disabled' : ''} title="${escapeHtml(tool.url || tool.disabledTooltip || tool.name)}">
+      return `<button type="button" class="${cardClasses}" data-focus-key="tool:${escapeHtml(tool.id)}" data-tool-id="${escapeHtml(tool.id)}"${urlAttr}${isDisabled ? ' disabled' : ''} title="${escapeHtml(tool.url || tool.disabledTooltip || tool.name)}">
         <span>${iconSvg}</span>
         <span class="gs-pinned-meta">
           <span class="gs-pinned-name">${escapeHtml(tool.name)}</span>
@@ -151,7 +151,7 @@ function renderRepoDetectedHtml(
 
     const urlAttr = tool.url && !isDisabled ? ` data-launch-url="${escapeHtml(tool.url)}"` : '';
 
-    return `<button type="button" class="${rowClasses}"${urlAttr}${isDisabled ? ' disabled' : ''} title="${escapeHtml(tool.url || tool.disabledTooltip || tool.name)}">
+    return `<button type="button" class="${rowClasses}" data-focus-key="tool:${escapeHtml(tool.id)}" data-tool-id="${escapeHtml(tool.id)}"${urlAttr}${isDisabled ? ' disabled' : ''} title="${escapeHtml(tool.url || tool.disabledTooltip || tool.name)}">
       <span>${iconSvg}</span>
       <span class="gs-row-meta">
         <span class="gs-row-name">${escapeHtml(tool.name)}</span>
@@ -177,7 +177,7 @@ function renderRepoDetectedHtml(
               <span class="gs-popup-owner">${escapeHtml(repo.owner)} /</span> ${escapeHtml(repo.repo)}
             </span>
           </div>
-          <button type="button" class="gs-icon-btn" data-action="open-options" aria-label="Open GitHub Switcher settings" title="Settings">
+          <button type="button" class="gs-icon-btn" data-action="open-options" data-focus-key="header-options" aria-label="Open GitHub Switcher settings" title="Settings">
             ${UI_ICONS.gear}
           </button>
         </div>
@@ -205,15 +205,15 @@ function renderRepoDetectedHtml(
       <footer class="gs-popup-footer">
         <label class="gs-toggle-label">
           <span class="gs-switch">
-            <input type="checkbox" data-action="toggle-new-tab" ${preferences.openInNewTab ? 'checked' : ''} aria-label="Open in new tab" />
+            <input type="checkbox" data-action="toggle-new-tab" data-focus-key="toggle-new-tab" ${preferences.openInNewTab ? 'checked' : ''} aria-label="Open in new tab" />
             <span class="gs-switch-track"></span>
           </span>
           <span>New tab</span>
         </label>
         <span class="gs-theme-badge">${themeBadgeLabel}</span>
         <span class="gs-footer-actions">
-          <button type="button" class="gs-footer-link" data-action="open-add-custom">+ Add</button>
-          <button type="button" class="gs-footer-link gs-footer-link--muted" data-action="open-options">Settings</button>
+          <button type="button" class="gs-footer-link" data-action="open-add-custom" data-focus-key="open-add-custom">+ Add</button>
+          <button type="button" class="gs-footer-link gs-footer-link--muted" data-action="open-options" data-focus-key="footer-options">Settings</button>
         </span>
       </footer>
     </div>
@@ -248,7 +248,7 @@ function renderEmptyStateHtml(
             <span class="gs-popup-title">GitHub Switcher</span>
             <span class="gs-version-pill">v2.0</span>
           </div>
-          <button type="button" class="gs-icon-btn" data-action="open-options" aria-label="Open GitHub Switcher settings" title="Settings">
+          <button type="button" class="gs-icon-btn" data-action="open-options" data-focus-key="header-options" aria-label="Open GitHub Switcher settings" title="Settings">
             ${UI_ICONS.gear}
           </button>
         </div>
@@ -262,10 +262,10 @@ function renderEmptyStateHtml(
         </p>
         <div class="gs-empty-pill">No GitHub repository detected on this tab</div>
         <div class="gs-empty-actions">
-          <button type="button" class="gs-btn-primary" data-action="open-github">
+          <button type="button" class="gs-btn-primary" data-action="open-github" data-focus-key="open-github">
             Open github.com ${UI_ICONS.arrowUpRight}
           </button>
-          <button type="button" class="gs-btn-secondary" data-action="open-add-custom">
+          <button type="button" class="gs-btn-secondary" data-action="open-add-custom" data-focus-key="open-add-custom">
             Manage &amp; Add Custom Tools
           </button>
         </div>
@@ -279,10 +279,16 @@ function renderEmptyStateHtml(
       </main>
       <footer class="gs-privacy-footer">
         <span class="gs-privacy-note">✓ Storage only · No account access</span>
-        <button type="button" class="gs-footer-link" data-action="open-options">Settings</button>
+        <button type="button" class="gs-footer-link" data-action="open-options" data-focus-key="footer-options">Settings</button>
       </footer>
     </div>
   `;
+}
+
+function escapeAttrSelector(value: string): string {
+  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(value)
+    : value.replace(/["\\]/g, '\\$&');
 }
 
 export function mountPopupView(
@@ -290,8 +296,21 @@ export function mountPopupView(
   state: PopupViewState,
   handlers: PopupViewHandlers
 ): void {
+  // Capture scroll position and active control focus before DOM replacement (R2-P2-01)
+  const prevScrollTop = container.querySelector<HTMLElement>('.gs-popup-body')?.scrollTop ?? 0;
+  const activeEl = document.activeElement as HTMLElement | null;
+  const activeFocusKey =
+    activeEl && container.contains(activeEl) ? activeEl.dataset.focusKey || null : null;
+  const activeAction =
+    activeEl && container.contains(activeEl) ? activeEl.dataset.action || null : null;
+
   document.documentElement.setAttribute('data-theme', state.theme);
   container.innerHTML = renderPopupHtml(state);
+
+  const nextBody = container.querySelector<HTMLElement>('.gs-popup-body');
+  if (nextBody && prevScrollTop > 0) {
+    nextBody.scrollTop = prevScrollTop;
+  }
 
   container.querySelectorAll<HTMLButtonElement>('[data-launch-url]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -319,4 +338,23 @@ export function mountPopupView(
 
   const openGithubBtn = container.querySelector<HTMLButtonElement>('[data-action="open-github"]');
   openGithubBtn?.addEventListener('click', () => handlers.onOpenGitHub());
+
+  // Restore focus cleanly without jumping scroll position
+  if (activeFocusKey) {
+    const target = container.querySelector<HTMLElement>(
+      `[data-focus-key="${escapeAttrSelector(activeFocusKey)}"]`
+    );
+    if (target && !target.hasAttribute('disabled')) {
+      target.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (activeAction) {
+    const fallback = container.querySelector<HTMLElement>(
+      `[data-action="${escapeAttrSelector(activeAction)}"]`
+    );
+    if (fallback && !fallback.hasAttribute('disabled')) {
+      fallback.focus({ preventScroll: true });
+    }
+  }
 }

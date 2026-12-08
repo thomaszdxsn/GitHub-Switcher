@@ -13,6 +13,9 @@ import type { ResolvedTheme, TriggerPlacement } from '@/lib/types';
 
 const HEADER_WAIT_TIMEOUT_MS = 500;
 const MIN_HEADER_VIEWPORT_WIDTH = 768;
+const INTEGRITY_DEBOUNCE_MS = 60;
+const RAPID_REMOUNT_WINDOW_MS = 2000;
+const MAX_RAPID_HEADER_REMOUNTS = 6;
 
 type HeaderAnchorMatch =
   | { kind: 'list'; list: HTMLUListElement }
@@ -199,6 +202,11 @@ export class RepoTrigger {
   private mountVersion = 0;
   private pendingObserver: MutationObserver | null = null;
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingResolve: ((anchor: HeaderAnchorMatch | null) => void) | null = null;
+  private integrityObserver: MutationObserver | null = null;
+  private integrityTimer: ReturnType<typeof setTimeout> | null = null;
+  private isMutatingDom = false;
+  private recentHeaderRemounts: number[] = [];
 
   public onToggle(callback: () => void): void {
     this.onToggleCallback = callback;
@@ -245,7 +253,7 @@ export class RepoTrigger {
   }
 
   public isMounted(): boolean {
-    return Boolean(this.wrapper?.isConnected);
+    return Boolean(this.wrapper?.isConnected && this.host?.isConnected);
   }
 
   /**
@@ -270,6 +278,8 @@ export class RepoTrigger {
     const version = ++this.mountVersion;
     this.preferredPlacement = placement;
     this.theme = theme;
+    this.recentHeaderRemounts = [];
+    this.stopIntegrityWatch();
     this.cancelPendingWait();
     this.unmountDomOnly();
 
@@ -284,6 +294,7 @@ export class RepoTrigger {
       }
       if (anchor) {
         this.mountInHeader(anchor);
+        this.startIntegrityWatch();
         this.onRemountCallback?.(this.host, 'header-pill');
         return 'header-pill';
       }
@@ -294,8 +305,70 @@ export class RepoTrigger {
     }
 
     this.mountEdgeCapsule();
+    this.startIntegrityWatch();
     this.onRemountCallback?.(this.host, 'edge-capsule');
     return 'edge-capsule';
+  }
+
+  /**
+   * Recovers immediately if GitHub React hydration detached/replaced our mounted trigger
+   * on the same URL, or upgrades an edge fallback to native header-pill once the header arrives.
+   */
+  public async recoverIfDetached(): Promise<boolean> {
+    if (this.isMutatingDom) return false;
+    const version = this.mountVersion;
+
+    // Case 1: Mounted in edge fallback, but native header anchor has now appeared
+    if (this.isMounted() && this.canUpgradeToHeader()) {
+      const anchor = findHeaderAnchor();
+      if (anchor && version === this.mountVersion) {
+        this.stopIntegrityWatch();
+        this.unmountDomOnly();
+        this.mountInHeader(anchor);
+        this.startIntegrityWatch();
+        this.onRemountCallback?.(this.host, 'header-pill');
+        return true;
+      }
+      return false;
+    }
+
+    // Case 2: Already connected and healthy
+    if (this.isMounted()) {
+      return false;
+    }
+
+    // Case 3: Detached/removed by GitHub React hydration on the same URL
+    const now = Date.now();
+    this.recentHeaderRemounts = this.recentHeaderRemounts.filter(
+      (ts) => now - ts < RAPID_REMOUNT_WINDOW_MS
+    );
+
+    const canUseHeader =
+      this.preferredPlacement === 'header-pill' &&
+      (typeof window === 'undefined' || window.innerWidth >= MIN_HEADER_VIEWPORT_WIDTH) &&
+      this.recentHeaderRemounts.length < MAX_RAPID_HEADER_REMOUNTS;
+
+    const anchor = canUseHeader ? findHeaderAnchor() : null;
+
+    if (version !== this.mountVersion) {
+      return false;
+    }
+
+    this.stopIntegrityWatch();
+    this.unmountDomOnly();
+
+    if (anchor) {
+      this.recentHeaderRemounts.push(now);
+      this.mountInHeader(anchor);
+      this.startIntegrityWatch();
+      this.onRemountCallback?.(this.host, 'header-pill');
+      return true;
+    }
+
+    this.mountEdgeCapsule();
+    this.startIntegrityWatch();
+    this.onRemountCallback?.(this.host, 'edge-capsule');
+    return true;
   }
 
   /**
@@ -319,6 +392,7 @@ export class RepoTrigger {
 
   public unmount(): void {
     this.mountVersion += 1;
+    this.stopIntegrityWatch();
     this.cancelPendingWait();
     this.unmountDomOnly();
   }
@@ -332,11 +406,66 @@ export class RepoTrigger {
       clearTimeout(this.pendingTimer);
       this.pendingTimer = null;
     }
+    if (this.pendingResolve) {
+      const resolve = this.pendingResolve;
+      this.pendingResolve = null;
+      resolve(null);
+    }
+  }
+
+  private stopIntegrityWatch(): void {
+    if (this.integrityObserver) {
+      this.integrityObserver.disconnect();
+      this.integrityObserver = null;
+    }
+    if (this.integrityTimer) {
+      clearTimeout(this.integrityTimer);
+      this.integrityTimer = null;
+    }
+  }
+
+  private scheduleIntegrityCheck(): void {
+    if (this.integrityTimer) return;
+    this.integrityTimer = setTimeout(() => {
+      this.integrityTimer = null;
+      if (!this.isMounted() || this.canUpgradeToHeader()) {
+        void this.recoverIfDetached();
+      }
+    }, INTEGRITY_DEBOUNCE_MS);
+  }
+
+  /**
+   * Lightweight, lifecycle-scoped DOM connectivity & late-header observer.
+   * While mounted in header-pill, each mutation only runs O(1) isConnected checks
+   * (zero DOM queries until detachment occurs). Disconnected 100% in unmount().
+   */
+  private startIntegrityWatch(): void {
+    this.stopIntegrityWatch();
+    if (typeof MutationObserver === 'undefined' || !document.body) {
+      return;
+    }
+
+    this.integrityObserver = new MutationObserver(() => {
+      if (this.isMutatingDom) return;
+      if (!this.isMounted() || this.canUpgradeToHeader()) {
+        this.scheduleIntegrityCheck();
+      }
+    });
+
+    this.integrityObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+    });
   }
 
   private unmountDomOnly(): void {
-    if (this.wrapper?.parentNode) {
-      this.wrapper.parentNode.removeChild(this.wrapper);
+    this.isMutatingDom = true;
+    try {
+      if (this.wrapper?.parentNode) {
+        this.wrapper.parentNode.removeChild(this.wrapper);
+      }
+    } finally {
+      this.isMutatingDom = false;
     }
     this.wrapper = null;
     this.host = null;
@@ -354,9 +483,19 @@ export class RepoTrigger {
       const finish = (anchor: HeaderAnchorMatch | null): void => {
         if (settled) return;
         settled = true;
-        this.cancelPendingWait();
+        this.pendingResolve = null;
+        if (this.pendingObserver) {
+          this.pendingObserver.disconnect();
+          this.pendingObserver = null;
+        }
+        if (this.pendingTimer) {
+          clearTimeout(this.pendingTimer);
+          this.pendingTimer = null;
+        }
         resolve(anchor);
       };
+
+      this.pendingResolve = finish;
 
       if (typeof MutationObserver !== 'undefined' && document.body) {
         this.pendingObserver = new MutationObserver(() => {
@@ -375,62 +514,72 @@ export class RepoTrigger {
   }
 
   private mountInHeader(anchor: HeaderAnchorMatch): void {
-    // Remove any stale trigger nodes left behind by GitHub Turbo/React reconciliation
-    for (const node of document.querySelectorAll(
-      '[data-gs-trigger="header-pill"], [data-gs-trigger="edge-capsule"]'
-    )) {
-      node.remove();
+    this.isMutatingDom = true;
+    try {
+      // Remove any stale trigger nodes left behind by GitHub Turbo/React reconciliation
+      for (const node of document.querySelectorAll(
+        '[data-gs-trigger="header-pill"], [data-gs-trigger="edge-capsule"]'
+      )) {
+        node.remove();
+      }
+
+      const { host, button } = this.createShadowTrigger('header-pill');
+
+      if (anchor.kind === 'list') {
+        const li = document.createElement('li');
+        li.setAttribute('data-gs-trigger', 'header-pill');
+        li.style.display = 'inline-flex';
+        li.style.alignItems = 'center';
+        li.style.listStyle = 'none';
+        li.appendChild(host);
+        anchor.list.prepend(li);
+        this.wrapper = li;
+      } else {
+        const slot = document.createElement('div');
+        slot.setAttribute('data-gs-trigger', 'header-pill');
+        slot.style.display = 'inline-flex';
+        slot.style.alignItems = 'center';
+        slot.appendChild(host);
+        anchor.parent.insertBefore(slot, anchor.beforeEl);
+        this.wrapper = slot;
+      }
+
+      this.host = host;
+      this.button = button;
+      this.activePlacement = 'header-pill';
+    } finally {
+      this.isMutatingDom = false;
     }
-
-    const { host, button } = this.createShadowTrigger('header-pill');
-
-    if (anchor.kind === 'list') {
-      const li = document.createElement('li');
-      li.setAttribute('data-gs-trigger', 'header-pill');
-      li.style.display = 'inline-flex';
-      li.style.alignItems = 'center';
-      li.style.listStyle = 'none';
-      li.appendChild(host);
-      anchor.list.prepend(li);
-      this.wrapper = li;
-    } else {
-      const slot = document.createElement('div');
-      slot.setAttribute('data-gs-trigger', 'header-pill');
-      slot.style.display = 'inline-flex';
-      slot.style.alignItems = 'center';
-      slot.appendChild(host);
-      anchor.parent.insertBefore(slot, anchor.beforeEl);
-      this.wrapper = slot;
-    }
-
-    this.host = host;
-    this.button = button;
-    this.activePlacement = 'header-pill';
   }
 
   private mountEdgeCapsule(): void {
-    for (const node of document.querySelectorAll(
-      '[data-gs-trigger="header-pill"], [data-gs-trigger="edge-capsule"]'
-    )) {
-      node.remove();
+    this.isMutatingDom = true;
+    try {
+      for (const node of document.querySelectorAll(
+        '[data-gs-trigger="header-pill"], [data-gs-trigger="edge-capsule"]'
+      )) {
+        node.remove();
+      }
+
+      const container = document.createElement('div');
+      container.setAttribute('data-gs-trigger', 'edge-capsule');
+      // Right-edge upper anchor keeps left file tree & center code 100% unobstructed
+      container.style.position = 'fixed';
+      container.style.right = '12px';
+      container.style.top = '116px';
+      container.style.zIndex = '2147482900';
+
+      const { host, button } = this.createShadowTrigger('edge-capsule');
+      container.appendChild(host);
+      document.body.appendChild(container);
+
+      this.wrapper = container;
+      this.host = host;
+      this.button = button;
+      this.activePlacement = 'edge-capsule';
+    } finally {
+      this.isMutatingDom = false;
     }
-
-    const container = document.createElement('div');
-    container.setAttribute('data-gs-trigger', 'edge-capsule');
-    // Right-edge upper anchor keeps left file tree & center code 100% unobstructed
-    container.style.position = 'fixed';
-    container.style.right = '12px';
-    container.style.top = '116px';
-    container.style.zIndex = '2147482900';
-
-    const { host, button } = this.createShadowTrigger('edge-capsule');
-    container.appendChild(host);
-    document.body.appendChild(container);
-
-    this.wrapper = container;
-    this.host = host;
-    this.button = button;
-    this.activePlacement = 'edge-capsule';
   }
 
   private createShadowTrigger(mode: TriggerPlacement): {

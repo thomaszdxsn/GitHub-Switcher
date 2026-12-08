@@ -15,6 +15,8 @@ import {
   addCustomTool,
   deleteCustomTool,
   loadPreferencesForOptions,
+  moveBuiltinTool,
+  moveCustomTool,
   reorderCustomTools,
   resetBuiltinDefaults,
   saveBuiltinToolOrder,
@@ -42,6 +44,7 @@ import type {
 } from '@/lib/types';
 import {
   ALLOWED_PLACEHOLDERS,
+  hasControlCharacters,
   normalizeExtensions,
   PREVIEW_FILE_CONTEXT,
   validateCustomUrlTemplate,
@@ -175,10 +178,12 @@ export class OptionsController {
       return;
     }
 
-    // Preserve active scroll position, form inputs, and focused element across live sync (P1-05)
+    // Preserve active scroll position, form inputs, and focused element (id or data-action control)
     const prevScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
     const active = document.activeElement as HTMLElement | null;
     const activeId = active?.id || null;
+    const activeControlSelector =
+      !activeId && active ? this.buildControlFocusSelector(active) : null;
     const selectionStart = active instanceof HTMLInputElement ? active.selectionStart : null;
     const selectionEnd = active instanceof HTMLInputElement ? active.selectionEnd : null;
 
@@ -214,6 +219,39 @@ export class OptionsController {
           // Non-text inputs ignore selection ranges
         }
       }
+    } else if (activeControlSelector) {
+      const restoredControl =
+        this.contentContainer.querySelector<HTMLElement>(activeControlSelector);
+      if (restoredControl && !restoredControl.hasAttribute('disabled')) {
+        restoredControl.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  private buildControlFocusSelector(el: HTMLElement): string | null {
+    if (!this.contentContainer.contains(el)) return null;
+    const action = el.dataset.action;
+    if (!action) return null;
+    let selector = `[data-action="${safeCssEscape(action)}"]`;
+    if (el.dataset.toolId) selector += `[data-tool-id="${safeCssEscape(el.dataset.toolId)}"]`;
+    if (el.dataset.builtinId) {
+      selector += `[data-builtin-id="${safeCssEscape(el.dataset.builtinId)}"]`;
+    }
+    if (el.dataset.customId) {
+      selector += `[data-custom-id="${safeCssEscape(el.dataset.customId)}"]`;
+    }
+    if (el.dataset.dir) selector += `[data-dir="${safeCssEscape(el.dataset.dir)}"]`;
+    if (el.dataset.value) selector += `[data-value="${safeCssEscape(el.dataset.value)}"]`;
+    return selector;
+  }
+
+  private async reloadCommittedPreferencesOnError(): Promise<void> {
+    try {
+      const fresh = await loadPreferencesForOptions();
+      this.preferences = fresh.config;
+      this.render();
+    } catch {
+      this.render();
     }
   }
 
@@ -596,11 +634,11 @@ export class OptionsController {
     }
 
     const name = nameInput.value.trim();
-    const rawTemplate = templateInput.value.trim();
+    const rawTemplate = templateInput.value;
     const mode = condSelect.value as ActivationMode;
     const extensions = mode === 'extensions' ? normalizeExtensions(extInput?.value) : [];
 
-    if (!rawTemplate) {
+    if (!rawTemplate.trim() && !hasControlCharacters(rawTemplate)) {
       previewPanel.className = 'gs-preview-panel';
       statusBadge.className = 'gs-badge gs-badge--neutral';
       statusBadge.textContent = 'Waiting for URL';
@@ -682,6 +720,7 @@ export class OptionsController {
             openInNewTab ? 'Tools will open in a new tab.' : 'Tools will open in the current tab.'
           );
         } catch (err) {
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(
             err instanceof Error ? err.message : 'Failed to save opening preference.',
             'error'
@@ -702,6 +741,7 @@ export class OptionsController {
               : 'Edge Capsule fallback enabled.'
           );
         } catch (err) {
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(
             err instanceof Error ? err.message : 'Failed to save placement preference.',
             'error'
@@ -717,6 +757,7 @@ export class OptionsController {
           this.preferences = await updateGeneralPreferences({ themeMode });
           this.render();
         } catch (err) {
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(
             err instanceof Error ? err.message : 'Failed to save theme preference.',
             'error'
@@ -725,27 +766,24 @@ export class OptionsController {
       });
     });
 
-    // Keyboard Up/Down reordering for built-in tools (P2-06)
+    // Keyboard Up/Down reordering for built-in tools via atomic SW move intent (R2-P1-02 / P2-06)
     scope.querySelectorAll<HTMLButtonElement>('[data-action="move-builtin"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (!this.preferences) return;
         const id = btn.dataset.builtinId as BuiltinToolId;
-        const dir = btn.dataset.dir === 'up' ? -1 : 1;
-        const order = [...this.preferences.builtinOrder];
-        const idx = order.indexOf(id);
-        const targetIdx = idx + dir;
-        if (idx === -1 || targetIdx < 0 || targetIdx >= order.length) return;
-        [order[idx], order[targetIdx]] = [order[targetIdx], order[idx]];
+        const direction = btn.dataset.dir === 'up' ? 'up' : 'down';
 
         try {
-          this.preferences = await saveBuiltinToolOrder(order);
+          this.preferences = await moveBuiltinTool(id, direction);
           this.render();
+          const newIdx = this.preferences.builtinOrder.indexOf(id);
           const preferredDir =
-            (dir === -1 && targetIdx === 0) || (dir === 1 && targetIdx === order.length - 1)
-              ? dir === -1
+            (direction === 'up' && newIdx === 0) ||
+            (direction === 'down' && newIdx === this.preferences.builtinOrder.length - 1)
+              ? direction === 'up'
                 ? 'down'
                 : 'up'
-              : btn.dataset.dir || 'up';
+              : direction;
           this.contentContainer
             .querySelector<HTMLButtonElement>(
               `[data-action="move-builtin"][data-builtin-id="${safeCssEscape(id)}"][data-dir="${preferredDir}"]`
@@ -753,6 +791,7 @@ export class OptionsController {
             ?.focus();
           this.showToast('Built-in tool order saved.');
         } catch (err) {
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(
             err instanceof Error ? err.message : 'Failed to save tool order.',
             'error'
@@ -761,28 +800,25 @@ export class OptionsController {
       });
     });
 
-    // Keyboard Up/Down reordering for custom tools (P2-06)
+    // Keyboard Up/Down reordering for custom tools via atomic SW move intent (R2-P1-02 / P2-06)
     scope.querySelectorAll<HTMLButtonElement>('[data-action="move-custom"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (!this.preferences) return;
         const id = btn.dataset.customId;
         if (!id) return;
-        const dir = btn.dataset.dir === 'up' ? -1 : 1;
-        const ids = this.preferences.customTools.map((t) => t.id);
-        const idx = ids.indexOf(id);
-        const targetIdx = idx + dir;
-        if (idx === -1 || targetIdx < 0 || targetIdx >= ids.length) return;
-        [ids[idx], ids[targetIdx]] = [ids[targetIdx], ids[idx]];
+        const direction = btn.dataset.dir === 'up' ? 'up' : 'down';
 
         try {
-          this.preferences = await reorderCustomTools(ids);
+          this.preferences = await moveCustomTool(id, direction);
           this.render();
+          const newIdx = this.preferences.customTools.findIndex((t) => t.id === id);
           const preferredDir =
-            (dir === -1 && targetIdx === 0) || (dir === 1 && targetIdx === ids.length - 1)
-              ? dir === -1
+            (direction === 'up' && newIdx === 0) ||
+            (direction === 'down' && newIdx === this.preferences.customTools.length - 1)
+              ? direction === 'up'
                 ? 'down'
                 : 'up'
-              : btn.dataset.dir || 'up';
+              : direction;
           this.contentContainer
             .querySelector<HTMLButtonElement>(
               `[data-action="move-custom"][data-custom-id="${safeCssEscape(id)}"][data-dir="${preferredDir}"]`
@@ -790,6 +826,7 @@ export class OptionsController {
             ?.focus();
           this.showToast('Custom tool order saved.');
         } catch (err) {
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(
             err instanceof Error ? err.message : 'Failed to save custom tool order.',
             'error'
@@ -805,7 +842,7 @@ export class OptionsController {
           this.preferences = await toggleBuiltinToolEnabled(id, input.checked);
           this.render();
         } catch (err) {
-          this.render();
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(err instanceof Error ? err.message : 'Unable to update tool.', 'error');
         }
       });
@@ -830,6 +867,7 @@ export class OptionsController {
             result.pinned ? 'Pinned to Popup Quick Launch.' : 'Removed from Popup Quick Launch.'
           );
         } catch (err) {
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(err instanceof Error ? err.message : 'Failed to update pin.', 'error');
         }
       });
@@ -847,6 +885,7 @@ export class OptionsController {
           this.render();
           this.showToast('Built-in tools restored to defaults.');
         } catch (err) {
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(err instanceof Error ? err.message : 'Failed to reset defaults.', 'error');
         }
       });
@@ -889,6 +928,7 @@ export class OptionsController {
           this.render();
           this.showToast('Custom tool deleted.');
         } catch (err) {
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(
             err instanceof Error ? err.message : 'Failed to delete custom tool.',
             'error'
@@ -905,7 +945,7 @@ export class OptionsController {
           this.preferences = await toggleCustomToolEnabled(id, input.checked);
           this.render();
         } catch (err) {
-          this.render();
+          await this.reloadCommittedPreferencesOnError();
           this.showToast(
             err instanceof Error ? err.message : 'Unable to update custom tool.',
             'error'
@@ -1067,7 +1107,7 @@ export class OptionsController {
               this.render();
               this.showToast('Built-in tool order saved.');
             } catch (err) {
-              this.render();
+              await this.reloadCommittedPreferencesOnError();
               this.showToast(
                 err instanceof Error ? err.message : 'Failed to save tool order.',
                 'error'
@@ -1097,7 +1137,7 @@ export class OptionsController {
               this.render();
               this.showToast('Custom tool order saved.');
             } catch (err) {
-              this.render();
+              await this.reloadCommittedPreferencesOnError();
               this.showToast(
                 err instanceof Error ? err.message : 'Failed to save custom tool order.',
                 'error'

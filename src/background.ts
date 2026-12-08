@@ -2,14 +2,52 @@
  * MV3 Background Service Worker
  * - Owns the single serialized Promise mutex for all chrome.storage.sync mutations
  *   (prevents lost updates across concurrent Options tabs, Popup, and Quick-Add).
+ * - Deduplicates idempotent retry messages via bounded mutationId cache.
  * - Handles opening the Options page on behalf of content scripts.
  * - Requires zero additional manifest permissions.
  */
 
-import { runSerializedStorageMutationLocally, type StorageMutation } from '@/lib/storage';
+import {
+  runSerializedStorageMutationLocally,
+  type StorageMutation,
+  type StorageMutationResult,
+} from '@/lib/storage';
 
-export interface BackgroundMessageHandlerResult {
-  handled: boolean;
+const MAX_IDEMPOTENCY_ENTRIES = 128;
+const recentMutations = new Map<string, Promise<StorageMutationResult>>();
+
+function executeIdempotentMutation(
+  mutation: StorageMutation,
+  mutationId?: string
+): Promise<StorageMutationResult> {
+  if (mutationId && recentMutations.has(mutationId)) {
+    const existing = recentMutations.get(mutationId);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const promise = runSerializedStorageMutationLocally(mutation);
+
+  if (mutationId) {
+    recentMutations.set(mutationId, promise);
+    if (recentMutations.size > MAX_IDEMPOTENCY_ENTRIES) {
+      const oldestKey = recentMutations.keys().next().value;
+      if (oldestKey) {
+        recentMutations.delete(oldestKey);
+      }
+    }
+    // Remove rejected entries so user can explicitly retry later if needed
+    void promise.catch(() => {
+      recentMutations.delete(mutationId);
+    });
+  }
+
+  return promise;
+}
+
+export function clearBackgroundMutationCacheForTests(): void {
+  recentMutations.clear();
 }
 
 export function handleBackgroundMessage(
@@ -21,7 +59,11 @@ export function handleBackgroundMessage(
     return false;
   }
 
-  const msg = message as { type?: string; mutation?: StorageMutation };
+  const msg = message as {
+    type?: string;
+    mutationId?: string;
+    mutation?: StorageMutation;
+  };
 
   if (msg.type === 'GS_OPEN_OPTIONS') {
     chrome.runtime
@@ -37,7 +79,7 @@ export function handleBackgroundMessage(
   }
 
   if (msg.type === 'GS_STORAGE_MUTATE' && msg.mutation) {
-    runSerializedStorageMutationLocally(msg.mutation)
+    executeIdempotentMutation(msg.mutation, msg.mutationId)
       .then((result) => {
         sendResponse({
           ok: true,

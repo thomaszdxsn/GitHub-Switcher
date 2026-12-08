@@ -69,6 +69,7 @@ export type StorageMutation =
       }>;
     }
   | { op: 'save_builtin_order'; order: BuiltinToolId[] }
+  | { op: 'move_builtin_tool'; toolId: BuiltinToolId; direction: 'up' | 'down' }
   | { op: 'toggle_builtin'; toolId: BuiltinToolId; enabled: boolean }
   | { op: 'toggle_pinned'; toolId: string }
   | { op: 'reset_builtins' }
@@ -76,7 +77,8 @@ export type StorageMutation =
   | { op: 'update_custom_tool'; id: string; input: CustomToolInput }
   | { op: 'delete_custom_tool'; id: string }
   | { op: 'toggle_custom_tool'; id: string; enabled: boolean }
-  | { op: 'reorder_custom_tools'; orderedIds: string[] };
+  | { op: 'reorder_custom_tools'; orderedIds: string[] }
+  | { op: 'move_custom_tool'; id: string; direction: 'up' | 'down' };
 
 export interface StorageMutationMeta {
   created?: CustomToolEntry;
@@ -245,14 +247,15 @@ function sanitizeCustomTools(raw: unknown): { tools: CustomToolEntry[]; repaired
     const record = item as Record<string, unknown>;
     const id = typeof record.id === 'string' && record.id.trim() ? record.id.trim() : '';
     const name = typeof record.name === 'string' ? record.name.trim() : '';
-    const urlTemplate = typeof record.urlTemplate === 'string' ? record.urlTemplate.trim() : '';
+    const rawUrlTemplate = typeof record.urlTemplate === 'string' ? record.urlTemplate : '';
+    const urlTemplate = rawUrlTemplate.trim();
 
     if (!id || seenIds.has(id) || name.length === 0 || name.length > 32) {
       repaired = true;
       continue;
     }
 
-    const validation = validateCustomUrlTemplate(urlTemplate);
+    const validation = validateCustomUrlTemplate(rawUrlTemplate);
     if (!validation.valid) {
       repaired = true;
       continue;
@@ -595,6 +598,22 @@ export function applyStorageMutation(
       break;
     }
 
+    case 'move_builtin_tool': {
+      const order = [...current.builtinOrder];
+      const idx = order.indexOf(mutation.toolId);
+      const targetIdx = mutation.direction === 'up' ? idx - 1 : idx + 1;
+      if (idx === -1 || targetIdx < 0 || targetIdx >= order.length) {
+        next = current;
+        break;
+      }
+      const [moved] = order.splice(idx, 1);
+      order.splice(targetIdx, 0, moved);
+      next = { ...current, builtinOrder: order };
+      patch.builtinOrder = next.builtinOrder;
+      patch.toolOrder = toLegacyPreferencesView(next).toolOrder;
+      break;
+    }
+
     case 'toggle_builtin': {
       if (!VALID_BUILTIN_IDS.has(mutation.toolId)) {
         throw new Error(`Unknown built-in tool: ${mutation.toolId}`);
@@ -773,6 +792,24 @@ export function applyStorageMutation(
       patch.customTools = next.customTools;
       break;
     }
+
+    case 'move_custom_tool': {
+      const list = [...current.customTools];
+      const idx = list.findIndex((t) => t.id === mutation.id);
+      const targetIdx = mutation.direction === 'up' ? idx - 1 : idx + 1;
+      if (idx === -1 || targetIdx < 0 || targetIdx >= list.length) {
+        next = current;
+        break;
+      }
+      const [moved] = list.splice(idx, 1);
+      list.splice(targetIdx, 0, moved);
+      next = {
+        ...current,
+        customTools: list,
+      };
+      patch.customTools = next.customTools;
+      break;
+    }
   }
 
   if (mustWriteFullSnapshot) {
@@ -845,9 +882,59 @@ function isServiceWorkerContext(): boolean {
   );
 }
 
+function generateMutationId(): string {
+  return `m-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+interface BackgroundMutateResponse {
+  ok: boolean;
+  preferences?: UserPreferencesV2;
+  meta?: StorageMutationMeta;
+  error?: string;
+}
+
+function sendMutationOnce(
+  mutationId: string,
+  mutation: StorageMutation
+): Promise<{ response: BackgroundMutateResponse | null; transportError: string | null }> {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ type: 'GS_STORAGE_MUTATE', mutationId, mutation }, (res) => {
+        const err = chrome.runtime.lastError;
+        if (err) {
+          resolve({ response: null, transportError: err.message || 'Runtime messaging error' });
+          return;
+        }
+        if (!res || typeof res !== 'object') {
+          resolve({
+            response: null,
+            transportError: 'Empty response from background sync worker',
+          });
+          return;
+        }
+        resolve({ response: res as BackgroundMutateResponse, transportError: null });
+      });
+    } catch (err) {
+      resolve({
+        response: null,
+        transportError: err instanceof Error ? err.message : 'Failed to message background worker',
+      });
+    }
+  });
+}
+
+function isRetryableWakeError(errorMsg: string | null): boolean {
+  if (!errorMsg) return false;
+  return /Receiving end does not exist|message port closed|Could not establish connection/i.test(
+    errorMsg
+  );
+}
+
 /**
- * Executes a storage mutation through the single Background Service Worker mutex
- * when running in an extension page or content script, preventing cross-tab lost updates.
+ * Executes a storage mutation through the single Background Service Worker mutex.
+ * Fail-closed in extension runtime: NEVER falls back to direct per-tab chrome.storage.sync.set
+ * when chrome.runtime.sendMessage is present, preventing cross-tab race conditions or replay.
+ * Uses an idempotent mutationId for a single bounded retry on transient SW cold-wake errors.
  */
 export async function executeStorageMutation(
   mutation: StorageMutation
@@ -857,46 +944,34 @@ export async function executeStorageMutation(
     typeof chrome !== 'undefined' &&
     typeof chrome.runtime?.sendMessage === 'function'
   ) {
-    try {
-      const response = await new Promise<{
-        ok: boolean;
-        preferences?: UserPreferencesV2;
-        meta?: StorageMutationMeta;
-        error?: string;
-      } | null>((resolve) => {
-        chrome.runtime.sendMessage({ type: 'GS_STORAGE_MUTATE', mutation }, (res) => {
-          if (chrome.runtime.lastError || !res) {
-            resolve(null);
-            return;
-          }
-          resolve(
-            res as {
-              ok: boolean;
-              preferences?: UserPreferencesV2;
-              meta?: StorageMutationMeta;
-              error?: string;
-            }
-          );
-        });
-      });
+    const mutationId = generateMutationId();
+    let attempt = await sendMutationOnce(mutationId, mutation);
 
-      if (response !== null) {
-        if (!response.ok || !response.preferences) {
-          throw new Error(response.error || 'Failed to save preferences.');
-        }
-        return {
-          preferences: response.preferences,
-          meta: response.meta,
-        };
-      }
-    } catch (err) {
-      // Rethrow explicit validation/quota errors from background; only fall back if messaging itself failed
-      if (err instanceof Error && !/Extension context invalidated/i.test(err.message)) {
-        throw err;
-      }
+    // Single idempotent retry with the exact same mutationId for SW cold wake
+    if (!attempt.response && isRetryableWakeError(attempt.transportError)) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      attempt = await sendMutationOnce(mutationId, mutation);
     }
+
+    if (!attempt.response) {
+      throw new Error(
+        attempt.transportError
+          ? `Could not save settings (${attempt.transportError}). Please retry.`
+          : 'Could not reach background sync worker. Please retry.'
+      );
+    }
+
+    if (!attempt.response.ok || !attempt.response.preferences) {
+      throw new Error(attempt.response.error || 'Failed to save preferences.');
+    }
+
+    return {
+      preferences: attempt.response.preferences,
+      meta: attempt.response.meta,
+    };
   }
 
+  // Service worker context or pure unit-test environment without chrome.runtime.sendMessage
   return runSerializedStorageMutationLocally(mutation);
 }
 
@@ -933,25 +1008,6 @@ export async function loadPreferencesV2(): Promise<{
       repaired: false,
     };
   }
-}
-
-/**
- * Saves a full UserPreferencesV2 snapshot directly (validated against product sync quota).
- */
-export async function savePreferencesV2(preferences: UserPreferencesV2): Promise<void> {
-  const quota = validateSyncStorageQuota(preferences);
-  if (!quota.ok) {
-    throw new Error(
-      `Storage quota exceeded (${quota.bytes}B / ${MAX_SYNC_STORAGE_BYTES}B product sync limit). Please shorten or remove some custom tools.`
-    );
-  }
-
-  const legacyView = toLegacyPreferencesView(preferences);
-  await chrome.storage.sync.set({
-    ...preferences,
-    enabledTools: legacyView.enabledTools,
-    toolOrder: legacyView.toolOrder,
-  });
 }
 
 /**

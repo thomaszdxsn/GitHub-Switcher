@@ -145,9 +145,19 @@ describe('urlValidator & XSS protection', () => {
       expect(generateSafeToolUrl({ urlTemplate: 'javascript:alert(1)' }, fileCtx)).toBeNull();
     });
 
-    it('rejects ASCII control characters and embedded credentials in URL templates (P2-02)', () => {
+    it('rejects ASCII control characters (including leading/trailing TAB/LF/CR) and embedded credentials (R2-P2-02)', () => {
       expect(validateCustomUrlTemplate('https://example.com/{owner}\n/{repo}').valid).toBe(false);
       expect(validateCustomUrlTemplate('https://example.com/{owner}\t/{repo}').valid).toBe(false);
+      expect(validateCustomUrlTemplate('https://example.com/{owner}/{repo}\t').valid).toBe(false);
+      expect(validateCustomUrlTemplate('https://example.com/{owner}/{repo}\n').valid).toBe(false);
+      expect(validateCustomUrlTemplate('\rhttps://example.com/{owner}/{repo}').valid).toBe(false);
+      expect(validateCustomUrlTemplate('https://example.com/{owner}/{repo}\u007F').valid).toBe(
+        false
+      );
+      expect(isSafeHttpUrl('https://example.com/a\t')).toBe(false);
+      expect(isSafeHttpUrl('https://example.com/a\n')).toBe(false);
+      // Ordinary leading/trailing ASCII spaces remain accepted & normalized
+      expect(validateCustomUrlTemplate('  https://example.com/{owner}/{repo}  ').valid).toBe(true);
       expect(validateCustomUrlTemplate('https://user:pass@example.com/{owner}/{repo}').valid).toBe(
         false
       );

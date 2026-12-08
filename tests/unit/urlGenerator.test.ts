@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TOOLS, type ToolEntry } from '../../src/lib/config';
 import type { FileContext, RepositoryContext } from '../../src/lib/types';
-import { generateToolUrl } from '../../src/lib/urlGenerator';
+import { encodeOnce, generateToolUrl } from '../../src/lib/urlGenerator';
 
 describe('generateToolUrl', () => {
   const mockContext: RepositoryContext = {
@@ -419,6 +419,12 @@ describe('generateToolUrl', () => {
       const gitpodUrl = generateToolUrl(gitpodTool, fileContext);
       expect(gitpodUrl).toBe(
         'https://gitpod.io/#https://github.com/jupyter/notebook/blob/feature/demo/docs/Running%20Code.ipynb'
+      );
+
+      // R2-P2-02: Non-BMP Unicode code points (emoji surrogate pairs) must never throw URIError
+      expect(encodeOnce('x😀y')).toBe('x%F0%9F%98%80y');
+      expect(encodeOnce('docs/🚀%20launch/README.md', { preserveSlashes: true })).toBe(
+        'docs/%F0%9F%9A%80%20launch/README.md'
       );
     });
   });

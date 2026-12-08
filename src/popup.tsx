@@ -20,6 +20,7 @@ let currentPreferences: UserPreferencesV2 | null = null;
 let currentContext: PageContextResponse | null = null;
 let currentError: string | null = null;
 let rootEl: HTMLElement | null = null;
+let stateSyncVersion = 0;
 
 function resolveFallbackTheme(prefs: UserPreferencesV2): ResolvedTheme {
   if (prefs.themeMode === 'dark') return 'dark';
@@ -188,6 +189,9 @@ function renderCurrentState(): void {
           renderCurrentState();
         } catch (err) {
           currentError = err instanceof Error ? err.message : 'Failed to save tab preference.';
+          const { preferences } = await loadPreferencesV2();
+          currentPreferences = preferences;
+          recomputeContextTools(preferences);
           renderCurrentState();
         }
       },
@@ -213,11 +217,30 @@ const handleStorageChange = (
   areaName: string
 ): void => {
   if (areaName !== 'sync') return;
-  void loadPreferencesV2().then(({ preferences }) => {
+  const syncVer = ++stateSyncVersion;
+  void (async () => {
+    const { preferences } = await loadPreferencesV2();
+    if (syncVer !== stateSyncVersion) return;
     currentPreferences = preferences;
+
+    // When switching back to 'match-github', re-query the active tab so we never reuse
+    // an outdated explicit theme cached when the Popup initially opened (R2-P2-01)
+    if (preferences.themeMode === 'match-github') {
+      const targetTabId = activeTabId ?? (await queryActiveTabId());
+      if (syncVer !== stateSyncVersion) return;
+      if (targetTabId !== null) {
+        activeTabId = targetTabId;
+        const freshCtx = await requestTabContext(targetTabId);
+        if (syncVer !== stateSyncVersion) return;
+        if (freshCtx) {
+          currentContext = freshCtx;
+        }
+      }
+    }
+
     recomputeContextTools(preferences);
     renderCurrentState();
-  });
+  })();
 };
 
 export async function initPopup(): Promise<void> {

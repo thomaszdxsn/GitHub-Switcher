@@ -156,4 +156,45 @@ describe('toolStateManager (v2)', () => {
     expect(condSuggested.mode).toBe('suggested');
     expect(condSuggested.items).toHaveLength(2);
   });
+
+  it.each([
+    {
+      label: 'uppercase .IPYNB notebook',
+      url: 'https://github.com/acme/repo/blob/main/DEMO.IPYNB',
+      nbviewerAvailable: true,
+      githistoryAvailable: true,
+    },
+    {
+      label: 'mixed-case .Ipynb notebook',
+      url: 'https://github.com/acme/repo/blob/main/Demo.Ipynb',
+      nbviewerAvailable: true,
+      githistoryAvailable: true,
+    },
+    {
+      label: 'extensionless LICENSE file',
+      url: 'https://github.com/acme/repo/blob/main/LICENSE',
+      nbviewerAvailable: false,
+      githistoryAvailable: true,
+    },
+    {
+      label: 'Python source file main.py',
+      url: 'https://github.com/acme/repo/blob/main/src/main.py',
+      nbviewerAvailable: false,
+      githistoryAvailable: true,
+    },
+  ])(
+    'parameterized v2 parser + resolver edge case: $label (R2-N-02)',
+    async ({ url, nbviewerAvailable, githistoryAvailable }) => {
+      const { parseGitHubFileUrl } = await import('@/lib/detectGithub');
+      const fileCtx = parseGitHubFileUrl(url);
+      expect(fileCtx).not.toBeNull();
+      const tools = resolveToolsForContext(
+        DEFAULT_PREFERENCES_V2,
+        { owner: 'acme', repo: 'repo', currentUrl: url },
+        fileCtx
+      );
+      expect(tools.find((t) => t.id === 'nbviewer')?.available).toBe(nbviewerAvailable);
+      expect(tools.find((t) => t.id === 'githistory')?.available).toBe(githistoryAvailable);
+    }
+  );
 });

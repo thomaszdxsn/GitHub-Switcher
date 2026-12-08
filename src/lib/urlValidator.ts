@@ -21,6 +21,13 @@ const ALLOWED_PLACEHOLDER_SET = new Set<string>(ALLOWED_PLACEHOLDERS);
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
 
 /**
+ * Returns true if the raw string contains any ASCII C0 (0x00-0x1F) or DEL (0x7F) control character
+ */
+export function hasControlCharacters(value: string): boolean {
+  return CONTROL_CHARS_RE.test(value);
+}
+
+/**
  * Sample context used for live URL preview in Options and Quick-Add
  */
 export const PREVIEW_FILE_CONTEXT: FileContext = {
@@ -51,8 +58,11 @@ export interface TemplateValidationResult {
  * with no control characters, no embedded credentials, and a valid hostname.
  */
 export function isSafeHttpUrl(url: string): boolean {
+  if (CONTROL_CHARS_RE.test(url)) {
+    return false;
+  }
   const trimmed = url.trim();
-  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
+  if (!trimmed) {
     return false;
   }
   if (!/^https?:\/\//i.test(trimmed)) {
@@ -104,12 +114,12 @@ export function validateCustomUrlTemplate(
   rawTemplate: string,
   options?: { requiresFilePath?: boolean; fileExtensions?: string[] }
 ): TemplateValidationResult {
-  const template = rawTemplate.trim();
-
-  if (!template) {
+  // Reject raw control characters (tabs, newlines, NUL, DEL) BEFORE trimming
+  // so leading/trailing \t/\n/\r are never silently swallowed
+  if (CONTROL_CHARS_RE.test(rawTemplate)) {
     return {
       valid: false,
-      error: 'URL template is required.',
+      error: 'URL template must not contain control characters (tabs or line breaks).',
       warning: null,
       previewUrl: null,
       usesFilePlaceholders: false,
@@ -117,11 +127,12 @@ export function validateCustomUrlTemplate(
     };
   }
 
-  // Reject raw control characters (tabs, newlines, NUL, DEL) that browsers silently strip
-  if (CONTROL_CHARS_RE.test(template)) {
+  const template = rawTemplate.trim();
+
+  if (!template) {
     return {
       valid: false,
-      error: 'URL template must not contain control characters (tabs or line breaks).',
+      error: 'URL template is required.',
       warning: null,
       previewUrl: null,
       usesFilePlaceholders: false,
