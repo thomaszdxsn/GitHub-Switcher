@@ -1,4 +1,15 @@
-<svg width="128" height="128" xmlns="http://www.w3.org/2000/svg">
-  <rect width="128" height="128" rx="20" fill="#24292e"/>
-  <text x="64" y="80" font-family="Arial" font-size="64" fill="#ffffff" text-anchor="middle">GS</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="#0D1420" stroke="#2A3B55" stroke-width="3"/>
+  <rect x="10" y="10" width="108" height="108" rx="22" fill="#162235"/>
+  <path d="M10 74L118 38V96C118 108 108 118 96 118H32C20 118 10 108 10 96V74Z" fill="#0D1420"/>
+  <rect x="29" y="34" width="10" height="60" rx="5" fill="#F0F6FC"/>
+  <circle cx="34" cy="34" r="11" fill="#F0F6FC"/>
+  <circle cx="34" cy="34" r="5" fill="#0D1420"/>
+  <circle cx="34" cy="94" r="11" fill="#F0F6FC"/>
+  <circle cx="34" cy="94" r="5" fill="#0D1420"/>
+  <path d="M51 28H72L104 64H82L51 28Z" fill="#2F81F7"/>
+  <path d="M62 28H72L104 64H94L62 28Z" fill="#58A6FF"/>
+  <path d="M51 100H72L104 64H82L51 100Z" fill="#3FB950"/>
+  <path d="M77 64L91 50L105 64L91 78L77 64Z" fill="#FFFFFF"/>
+  <circle cx="91" cy="64" r="5" fill="#2F81F7"/>
 </svg>

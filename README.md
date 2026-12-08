@@ -1,315 +1,111 @@
-# GitHub-Switcher
+# GitHub Switcher
 
-A Chrome browser extension that adds a convenient sidebar button to GitHub repository pages, providing quick access to third-party developer tools.
+**Developer & AI Tools Launcher for GitHub Repositories** — launch 9 built-in developer & AI tools plus your own custom URL templates right from any GitHub repository header or Chrome toolbar popup.
 
-## Features
+> **Privacy First**: GitHub Switcher launches external developer tools using client-side URL templates. It uses **`storage`-only** permission and **never** accesses cookies, GitHub tokens, or switches GitHub accounts.
 
-### Sidebar Tool Menu
+## What's New in v2.0.0 (GitHub Primer Seamless)
 
-When viewing any GitHub repository, a sidebar button appears on the left side of the page. Click it to access a dropdown menu with 9 third-party tools:
+- **Native GitHub Primer Repo Header Entry (`Switch ▾`)**: Sits natively at 32px height beside `Pin / Watch / Fork / Star` inside `ul.pagehead-actions` (with an optional clean 32px **Edge Capsule** fallback selectable in Settings or auto-enabled below 768px).
+- **Grouped Non-Occluding Shadow DOM Popover (`336px`)**: Organized into **AI UNDERSTAND**, **INSTANT IDE** (3-column compact tiles), **FILE & HISTORY** (contextual unlock with hover tooltips), and **CUSTOM** — anchored cleanly beneath the trigger so your file tree and code preview remain 100% unobstructed.
+- **Keyboard Shortcut (`Alt+G`)**: Toggle the launcher popover anywhere on a GitHub repository page (ignored automatically inside inputs and editors).
+- **Chrome Toolbar Popup (`340px`)**: `2×2` Pinned Quick Launch grid + remaining tools + automatic GitHub Dark/Light theme sync + gentle privacy-reassuring empty state on non-repository tabs — built with **zero extra permissions** via `GS_GET_CONTEXT` tab messaging.
+- **Custom URL Templates**: Create, reorder, edit, and validate custom tools in Settings or right inside the popover's inline **+ Add Custom Tool** drawer using `{owner}`, `{repo}`, `{ref}`, and `{filepath}` placeholders with strict `https://` / `http://` security validation.
+- **Wired Open-in-New-Tab Switch**: Live New Tab vs. Current Tab control synced across the popover, toolbar popup, and Settings page.
+- **Automatic Dark & Light Theme Sync**: Reads GitHub's `<html data-color-mode>` attribute in real time (or override to Light / Dark in Settings).
+- **Smarter Route & DOM Filtering**: Excludes non-repository GitHub routes (`/copilot/c/...`, `/settings/...`, `/orgs/...`, `/education/...`, `/skills/...`, `/mcp/...`, etc.), cleans query/hash segments via `new URL()`, and verifies positive repository DOM markers.
+- **Lossless v1 → v2 Upgrade**: Existing v1.1.0 users keep their exact tool ordering, disabled tools, and opening preference with zero Chrome permission upgrade warnings.
 
-- **GitHub.dev** - Open repository in VS Code for the Web
-- **DeepWiki** - AI-powered documentation explorer
-- **CodeWiki** - AI-enhanced code and documentation browser
-- **CodeSandbox** - Online code editor and development environment
-- **StackBlitz** - Instant full-stack web development environment
-- **nbviewer** (Jupyter Notebook viewer) - View Jupyter notebooks with better rendering
-- **gitdiagram** - Visualize repository structure as diagrams
-- **gitingest** - Analyze repository metrics and insights
-- **githistory** - Visualize file history and evolution
+## Built-in Tools (9)
 
-**Key Features:**
-- ✅ Works on all GitHub repository pages (including sub-paths like files, PRs, issues)
-- ✅ **Smart Tool Enabling** - Tools automatically enable/disable based on page context
-- ✅ Smart menu positioning - adapts to viewport constraints
-- ✅ Easy dismissal - click outside menu or re-click button to close
-- ✅ Keyboard accessible with ARIA attributes
-- ✅ Handles GitHub SPA navigation - updates automatically when navigating between repositories
+### AI Understand
+- **DeepWiki** (`https://deepwiki.com/{owner}/{repo}`) — AI-powered repository documentation and Q&A
+- **CodeWiki** (`https://codewiki.google/{owner}/{repo}`) — Google AI interactive code & documentation explorer
+- **gitdiagram** (`https://gitdiagram.com/{owner}/{repo}`) — Interactive architecture & dependency diagrams
+- **gitingest** (`https://gitingest.com/{owner}/{repo}`) — Prompt-ready codebase digest for LLMs
 
-### Smart Tool Enabling (Context-Aware Menu)
+### Instant IDE
+- **GitHub.dev** (`https://github.dev/{owner}/{repo}`) — VS Code for the Web
+- **CodeSandbox** (`https://githubbox.com/{owner}/{repo}`) — Cloud IDE with live preview
+- **StackBlitz** (`https://stackblitz.com/github/{owner}/{repo}`) — Instant WebContainers dev environment
 
-The extension intelligently enables or disables tools based on the current GitHub page type:
+### File & History (Context-Aware)
+- **nbviewer** (`https://nbviewer.org/github/{owner}/{repo}/blob/{ref}/{filepath}`) — Clean Jupyter Notebook rendering (auto-unlocks on `.ipynb` files)
+- **githistory** (`https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}`) — Interactive file commit timeline (auto-unlocks on `/blob/` file pages)
 
-**File-Aware Tools:**
-- **githistory** - Only enabled on file pages (e.g., `github.com/owner/repo/blob/main/README.md`)
-  - Disabled on repository home pages and directory listings
-  - Provides visual file history for individual files
+## Permissions Explained
 
-- **nbviewer** - Only enabled on Jupyter Notebook files (`.ipynb`)
-  - Disabled on non-notebook files and repository pages
-  - Offers better rendering for notebook files
+GitHub Switcher enforces a strict minimal-permission contract:
 
-**How It Works:**
-- Tools requiring file context (githistory, nbviewer) appear **grayed out** when disabled
-- Click events are intercepted - disabled tools cannot be accidentally clicked
-- As you navigate between repository pages and files, tools automatically enable/disable
-- Extension preserves URL query parameters and hashes when generating tool links
+- **`storage`**: Stores and syncs your tool order, disabled tools, pinned quick-launch items, trigger placement, theme mode, opening behavior, and custom URL templates via `chrome.storage.sync`.
+- **`https://github.com/*/*`** (content script match): Parses `{owner}`, `{repo}`, `{ref}`, and `{filepath}` from repository URLs, reads GitHub's theme attribute, mounts the `Switch ▾` trigger, and replies to the toolbar popup's `GS_GET_CONTEXT` query.
 
-**Visual Indicators:**
-- ✅ **Enabled tools**: Full opacity, clickable, opens target tool in new tab
-- 🚫 **Disabled tools**: 50% opacity, `cursor: not-allowed`, click blocked
+Zero `tabs`, zero `cookies`, zero `<all_urls>`, zero analytics, zero external telemetry. See [Privacy Policy](./docs/PRIVACY_POLICY.md).
 
-### Tool Management & Customization
+## Development
 
-**Personalize Your Workflow** - Access the settings page to customize which tools appear in your sidebar menu:
+### Prerequisites
+- Node.js 20+
+- pnpm 9.5+
+- Chrome / Chromium (Manifest V3)
 
-- **Enable/Disable Tools**: Toggle individual tools on/off to show only what you need
-  - At least 1 tool must remain enabled (safety constraint)
-  - Changes sync instantly across all open GitHub tabs
-
-- **Reorder Tools**: Drag and drop tools to rearrange the menu order
-  - Visual feedback with smooth animations (150ms)
-  - New order persists across browser sessions
-
-- **Reset to Defaults**: One-click restoration of original settings
-  - Confirmation dialog prevents accidental resets
-  - Restores all 9 tools to default order
-
-**Accessing Settings:**
-1. Right-click the extension icon in the Chrome toolbar
-2. Select "Options" from the context menu
-3. Or navigate to `chrome://extensions/` → Find "GitHub-Switcher" → Click "Options"
-
-**Settings Sync** (via `chrome.storage.sync`):
-- Preferences automatically sync across all Chrome instances signed in to the same Google account
-- Changes propagate within 5-10 seconds (Chrome's sync delay)
-- Works across Windows, macOS, Linux, and ChromeOS
-
-**Note**: The sidebar menu updates in real-time when you modify settings in the options page.
-
-### Permissions Explained
-
-This extension requires the following permissions:
-
-- **`https://github.com/*/*`** - Access to GitHub repository pages to inject the sidebar button
-- **`storage`** - Store user preferences (which tools to show, whether to open in new tab)
-
-**Privacy**: This extension does NOT:
-- Collect or transmit any user data
-- Access private repositories without your permission
-- Track browsing history or activity
-- Make network requests to third-party servers
-
-All functionality runs locally in your browser. The extension only injects UI elements and opens tool URLs when you click a menu item.
-
-## Prerequisites
-
-- **Node.js**: Version 20.x or later
-- **pnpm**: Version 8.x or later
-- **Chrome Browser**: For loading and testing the extension
-
-## Installation
-
-1. **Clone the repository**:
-   ```bash
-   git clone <repository-url>
-   cd GitHub-Switcher
-   ```
-
-2. **Install dependencies**:
-   ```bash
-   pnpm install
-   ```
-
-3. **Build the extension**:
-   ```bash
-   pnpm build
-   ```
-
-## Development Workflow
-
-### Development Mode
-
-Start the development server with hot reload:
+### Commands
 
 ```bash
-pnpm dev
+pnpm install            # Install dependencies
+pnpm dev                # Start Plasmo dev server with hot reload
+pnpm build              # Build production bundle -> build/chrome-mv3-prod/
+pnpm typecheck          # TypeScript strict type checking
+pnpm lint               # Biome linter
+pnpm format:check       # Prettier formatting check
+pnpm test               # Run Vitest unit test suite
+pnpm run test:coverage  # Run tests with v8 coverage thresholds (80%+)
 ```
 
-This will:
-- Start a development server on `http://localhost:1234`
-- Watch for file changes and automatically rebuild
-- Enable hot reload for the extension (manifest/permission changes require manual reload)
+### Load Unpacked in Chrome
 
-### Build for Production
-
-Build the extension with git commit hash:
-
-```bash
-pnpm build
-```
-
-Output will be in `build/chrome-mv3-prod/` directory.
-
-### Code Quality
-
-Run linting:
-```bash
-pnpm lint
-```
-
-Fix linting issues:
-```bash
-pnpm lint:fix
-```
-
-Check formatting:
-```bash
-pnpm format:check
-```
-
-Auto-format code:
-```bash
-pnpm format
-```
-
-Type check:
-```bash
-pnpm typecheck
-```
-
-### Testing
-
-Run tests:
-```bash
-pnpm test
-```
-
-Run tests in watch mode:
-```bash
-pnpm test:watch
-```
-
-Generate coverage report:
-```bash
-pnpm run test:coverage
-```
-
-**Coverage targets**: The project enforces 80% code coverage for lines, functions, branches, and statements. Coverage reports are generated in the `coverage/` directory and include:
-- `coverage/index.html` - HTML coverage report (open in browser)
-- `coverage/coverage-final.json` - JSON format for CI/CD
-- Console output showing coverage summary
-
-**Viewing coverage**: After running `pnpm run test:coverage`, open `coverage/index.html` in your browser to see detailed line-by-line coverage.
-
-## Load Extension in Chrome
-
-1. **Build the extension**:
-   ```bash
-   pnpm build
-   ```
-
-2. **Open Chrome Extensions page**:
-   - Navigate to `chrome://extensions/`
-   - Enable "Developer mode" (toggle in top right)
-
-3. **Load the extension**:
-   - Click "Load unpacked"
-   - Select the `build/chrome-mv3-prod/` directory
-
-4. **Verify installation**:
-   - Extension should appear in the extensions list
-   - Navigate to `https://github.com` and open the browser console
-   - You should see `[GitHub-Switcher] content loaded@<commit>` message
-
-## Verify Installation
-
-After loading the extension:
-
-1. Navigate to any GitHub repository (e.g., `https://github.com/microsoft/typescript`)
-2. Open the browser console (F12 → Console tab)
-3. You should see:
-   ```
-   [GitHub-Switcher] content loaded@<commit-hash>
-   [GitHub-Switcher] GitHub page detected: /microsoft/typescript
-   [GitHub-Switcher] Injection disabled by feature flag
-   ```
-
-If you see these messages, the extension is working correctly!
-
-## Troubleshooting
-
-### Extension doesn't load
-
-- **Check browser console for errors**: Open DevTools and look for error messages
-- **Verify build output**: Ensure `build/chrome-mv3-prod/` directory exists and contains `manifest.json`
-- **Check Chrome version**: Extension requires Chrome with Manifest V3 support
-
-### Manifest generation
-
-**Note**: Plasmo automatically generates `manifest.json` from `package.json` metadata. You don't need to create this file manually. The manifest is generated during the build process.
-
-### Common Issues
-
-#### Corrupted node_modules
-
-If you encounter dependency issues:
-```bash
-pnpm install --force
-```
-
-This will delete `node_modules/` and reinstall all dependencies.
-
-#### Browser compatibility
-
-This extension is built for **Chrome with Manifest V3**. For browser compatibility:
-- Check [Plasmo documentation](https://docs.plasmo.com) for supported browser versions
-- Manifest V3 requires Chrome 88+ or Edge 88+
-
-#### Hot reload not working
-
-Hot reload works for:
-- TypeScript/JavaScript file changes
-- CSS changes
-
-Hot reload **does NOT work** for:
-- Manifest changes (permissions, content_scripts, etc.)
-- Extension icon changes
-
-For these changes, you must manually reload the extension in `chrome://extensions/`.
-
-#### Build errors
-
-If you encounter build errors:
-1. Run `pnpm typecheck` to check for TypeScript errors
-2. Run `pnpm lint` to check for code quality issues
-3. Clear build cache: `rm -rf build/ .plasmo/` and rebuild
+1. Run `pnpm build`.
+2. Open `chrome://extensions/` and enable **Developer mode**.
+3. Click **Load unpacked** and select `build/chrome-mv3-prod/`.
+4. Open any GitHub repository (e.g. `https://github.com/vercel/next.js`) to see the native `Switch ▾` button next to `Watch / Fork / Star`, or click the extension icon in Chrome's toolbar.
 
 ## Project Structure
 
-```
+```text
 GitHub-Switcher/
+├── assets/
+│   ├── icon.svg / icon-{16,32,48,64,128}.png   # Pure vector Prism Portal brand icons
+│   └── store/                                  # 24-bit RGB Chrome Web Store visuals
+├── docs/
+│   ├── PRIVACY_POLICY.md
+│   ├── STORE_LISTING.md
+│   ├── PUBLISHING_CHECKLIST.md
+│   └── RELEASE_GUIDE.md
 ├── src/
-│   ├── contents/           # Content scripts
-│   │   └── index.ts       # Main content script
-│   ├── lib/               # Core library code
-│   │   ├── config.ts      # Feature flags and config
-│   │   ├── detectGithub.ts # GitHub page detection
-│   │   └── types.ts       # TypeScript type definitions
-│   └── utils/             # Utility functions
-│       └── logger.ts      # Logging utility
-├── tests/
-│   ├── unit/              # Unit tests
-│   └── setup.ts           # Test configuration
-├── .github/
-│   └── workflows/         # GitHub Actions CI/CD
-├── build/                 # Build output (gitignored)
-├── package.json           # Project metadata and scripts
-├── tsconfig.json          # TypeScript configuration
-├── biome.json            # Biome linter configuration
-├── .prettierrc           # Prettier formatter configuration
-├── vitest.config.ts      # Vitest test configuration
-└── README.md             # This file
+│   ├── background.ts                           # Minimal MV3 service worker (openOptionsPage)
+│   ├── contents/index.ts                       # Repo detection, SPA observer, theme sync & messaging
+│   ├── lib/
+│   │   ├── config.ts                           # Built-in tools metadata & v1<->v2 maps
+│   │   ├── detectGithub.ts                     # URL parser, reserved namespaces & DOM guard
+│   │   ├── icons.ts                            # Pure vector 20x20 tool & Prism Portal SVGs
+│   │   ├── optionsStateManager.ts              # Preferences, pinning & custom tool CRUD
+│   │   ├── storage.ts                          # Schema v2 storage, v1->v2 migration & quota check
+│   │   ├── theme.ts                            # GitHub color-mode resolver & MutationObserver
+│   │   ├── toolStateManager.ts                 # Contextual tool state & pinned selector
+│   │   ├── types.ts                            # Strict TypeScript contracts
+│   │   ├── urlGenerator.ts                     # Placeholder replacement & safe URL generation
+│   │   └── urlValidator.ts                     # Strict http(s) & placeholder XSS validator
+│   ├── options/                                # 920px Primer Clean Options controller & CSS
+│   ├── options.tsx                             # Plasmo Options page entry
+│   ├── popup/                                  # 340px Toolbar Popup view & CSS
+│   ├── popup.tsx                               # Plasmo Popup page entry
+│   ├── ui/
+│   │   ├── LauncherPopover.ts                  # 336px Shadow DOM grouped popover + Quick-Add
+│   │   └── RepoTrigger.ts                      # Native Header Pill + Edge Capsule fallback
+│   └── utils/                                  # Logger & positioning utilities
+└── tests/unit/                                 # Comprehensive Vitest unit test suites
 ```
-
-## Contributing
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for contribution guidelines.
 
 ## License
 
-MIT License - see [LICENSE](./LICENSE) file for details.
-
-## Changelog
-
-See [CHANGELOG.md](./CHANGELOG.md) for version history and release notes.
+MIT — see [LICENSE](./LICENSE).

@@ -1,7 +1,7 @@
 # GitHub Repository Metadata
 
 ## Description
-A Chrome browser extension that adds team-based account switching functionality to GitHub.com pages. Built with TypeScript, Plasmo framework, and modern development tooling.
+Developer & AI Tools Launcher for GitHub repositories — native Primer Switch button, 340px toolbar popup, 9 built-in tools, custom URL templates, Dark/Light sync, storage-only privacy.
 
 ## Topics
 - chrome-extension
@@ -9,17 +9,18 @@ A Chrome browser extension that adds team-based account switching functionality 
 - plasmo
 - github
 - browser-extension
-- account-switcher
 - developer-tools
+- ai-tools
+- productivity
 - web-extension
 - manifest-v3
 - pnpm
 
 ## About
-GitHub-Switcher enhances GitHub.com with seamless team account switching. Features include GitHub page detection, centralized logging, and a developer-friendly environment with hot reload, comprehensive testing (100% coverage), and automated CI/CD.
+GitHub Switcher adds a native GitHub Primer `Switch ▾` button right beside Watch, Fork, and Star on GitHub repository pages—plus an adaptive Chrome toolbar popup—to launch 9 built-in developer & AI tools (GitHub.dev, DeepWiki, CodeWiki, CodeSandbox, StackBlitz, gitdiagram, gitingest, nbviewer, githistory) and user-defined custom URL templates. Storage-only permission, zero cookies, zero account access.
 
 ## Repository Settings
-- Website: (to be added when deployed)
+- Website: https://thomaszdxsn.github.io/GitHub-Switcher/PRIVACY_POLICY.html
 - License: MIT
 - Visibility: Public
 - Issues: Enabled
