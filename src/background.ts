@@ -27,7 +27,7 @@ function executeIdempotentMutation(
     }
   }
 
-  const promise = runSerializedStorageMutationLocally(mutation);
+  const promise = runSerializedStorageMutationLocally(mutation, mutationId);
 
   if (mutationId) {
     recentMutations.set(mutationId, promise);

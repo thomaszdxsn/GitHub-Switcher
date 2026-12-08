@@ -58,6 +58,19 @@ export interface CustomToolInput {
 }
 
 /**
+ * Bounded chrome.storage.local receipt log for cross-SW-restart idempotency
+ * and lost-ack reconciliation (uses existing storage permission, zero sync quota).
+ */
+export const RECENT_MUTATION_RECEIPTS_KEY = 'gs_recent_mutation_receipts_v1';
+export const MAX_PERSISTED_MUTATION_RECEIPTS = 20;
+
+interface PersistedMutationReceipt {
+  id: string;
+  ts: number;
+  meta?: StorageMutationMeta;
+}
+
+/**
  * Discriminated union of all atomic serialized storage mutations
  */
 export type StorageMutation =
@@ -71,7 +84,12 @@ export type StorageMutation =
       }>;
     }
   | { op: 'save_builtin_order'; order: BuiltinToolId[] }
-  | { op: 'move_builtin_tool'; toolId: BuiltinToolId; direction: 'up' | 'down' }
+  | {
+      op: 'move_builtin_tool';
+      toolId: BuiltinToolId;
+      direction: 'up' | 'down';
+      targetNeighborId?: BuiltinToolId;
+    }
   | {
       op: 'reorder_builtin_relative';
       toolId: BuiltinToolId;
@@ -87,7 +105,12 @@ export type StorageMutation =
   | { op: 'delete_custom_tool'; id: string }
   | { op: 'toggle_custom_tool'; id: string; enabled: boolean }
   | { op: 'reorder_custom_tools'; orderedIds: string[] }
-  | { op: 'move_custom_tool'; id: string; direction: 'up' | 'down' }
+  | {
+      op: 'move_custom_tool';
+      id: string;
+      direction: 'up' | 'down';
+      targetNeighborId?: string;
+    }
   | {
       op: 'reorder_custom_relative';
       id: string;
@@ -100,6 +123,7 @@ export interface StorageMutationMeta {
   created?: CustomToolEntry;
   pinned?: boolean;
   limitReached?: boolean;
+  reconciledFromStorage?: boolean;
 }
 
 export interface StorageMutationResult {
@@ -661,8 +685,23 @@ export function applyStorageMutation(
     case 'move_builtin_tool': {
       const order = [...current.builtinOrder];
       const idx = order.indexOf(mutation.toolId);
+      if (idx === -1) {
+        next = current;
+        break;
+      }
+      if (mutation.targetNeighborId) {
+        const neighborIdx = order.indexOf(mutation.targetNeighborId);
+        if (
+          neighborIdx !== -1 &&
+          ((mutation.direction === 'down' && idx === neighborIdx + 1) ||
+            (mutation.direction === 'up' && idx === neighborIdx - 1))
+        ) {
+          next = current;
+          break;
+        }
+      }
       const targetIdx = mutation.direction === 'up' ? idx - 1 : idx + 1;
-      if (idx === -1 || targetIdx < 0 || targetIdx >= order.length) {
+      if (targetIdx < 0 || targetIdx >= order.length) {
         next = current;
         break;
       }
@@ -904,8 +943,23 @@ export function applyStorageMutation(
     case 'move_custom_tool': {
       const list = [...current.customTools];
       const idx = list.findIndex((t) => t.id === mutation.id);
+      if (idx === -1) {
+        next = current;
+        break;
+      }
+      if (mutation.targetNeighborId) {
+        const neighborIdx = list.findIndex((t) => t.id === mutation.targetNeighborId);
+        if (
+          neighborIdx !== -1 &&
+          ((mutation.direction === 'down' && idx === neighborIdx + 1) ||
+            (mutation.direction === 'up' && idx === neighborIdx - 1))
+        ) {
+          next = current;
+          break;
+        }
+      }
       const targetIdx = mutation.direction === 'up' ? idx - 1 : idx + 1;
-      if (idx === -1 || targetIdx < 0 || targetIdx >= list.length) {
+      if (targetIdx < 0 || targetIdx >= list.length) {
         next = current;
         break;
       }
@@ -953,6 +1007,53 @@ export function applyStorageMutation(
   return { next, patchToWrite: patch, meta };
 }
 
+async function readPersistedMutationReceipts(): Promise<PersistedMutationReceipt[]> {
+  try {
+    if (typeof chrome === 'undefined' || typeof chrome.storage?.local?.get !== 'function') {
+      return [];
+    }
+    const data = (await chrome.storage.local.get(RECENT_MUTATION_RECEIPTS_KEY)) as Record<
+      string,
+      unknown
+    >;
+    const raw = data?.[RECENT_MUTATION_RECEIPTS_KEY];
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.filter(
+      (entry): entry is PersistedMutationReceipt =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        typeof (entry as { id?: unknown }).id === 'string' &&
+        typeof (entry as { ts?: unknown }).ts === 'number'
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function recordPersistedMutationReceipt(
+  mutationId: string,
+  meta?: StorageMutationMeta
+): Promise<void> {
+  try {
+    if (typeof chrome === 'undefined' || typeof chrome.storage?.local?.set !== 'function') {
+      return;
+    }
+    const existing = await readPersistedMutationReceipts();
+    const filtered = existing.filter((entry) => entry.id !== mutationId);
+    filtered.push({
+      id: mutationId,
+      ts: Date.now(),
+      ...(meta ? { meta } : {}),
+    });
+    const bounded = filtered.slice(-MAX_PERSISTED_MUTATION_RECEIPTS);
+    await chrome.storage.local.set({ [RECENT_MUTATION_RECEIPTS_KEY]: bounded });
+  } catch {
+    // Non-fatal: sync write already committed; local receipt cache is best-effort
+  }
+}
+
 /**
  * Process-local FIFO promise mutex.
  * Used as the single authoritative serializer inside the MV3 Background Service Worker,
@@ -961,12 +1062,22 @@ export function applyStorageMutation(
 let localMutationTail: Promise<unknown> = Promise.resolve();
 
 export function runSerializedStorageMutationLocally(
-  mutation: StorageMutation
+  mutation: StorageMutation,
+  mutationId?: string
 ): Promise<StorageMutationResult> {
   const task = localMutationTail.then(async (): Promise<StorageMutationResult> => {
     const raw = (await chrome.storage.sync.get(null)) as Record<string, unknown>;
     const hasV2 = raw && raw.schemaVersion === 2;
     const { preferences: current, migrated } = migratePreferences(raw);
+
+    // Cross-SW-restart idempotency via bounded chrome.storage.local receipts (R4-P2-01)
+    if (mutationId) {
+      const receipts = await readPersistedMutationReceipts();
+      const hit = receipts.find((entry) => entry.id === mutationId);
+      if (hit) {
+        return { preferences: current, meta: hit.meta };
+      }
+    }
 
     const needsFullSnapshot = !hasV2 && (migrated || mutation.op !== 'ensure_migrated');
 
@@ -977,6 +1088,9 @@ export function runSerializedStorageMutationLocally(
     const { next, patchToWrite, meta } = applyStorageMutation(current, mutation, needsFullSnapshot);
 
     if (Object.keys(patchToWrite).length === 0) {
+      if (mutationId) {
+        await recordPersistedMutationReceipt(mutationId, meta);
+      }
       return { preferences: next, meta };
     }
 
@@ -988,6 +1102,9 @@ export function runSerializedStorageMutationLocally(
     }
 
     await chrome.storage.sync.set(patchToWrite);
+    if (mutationId) {
+      await recordPersistedMutationReceipt(mutationId, meta);
+    }
     return { preferences: next, meta };
   });
 
@@ -1055,53 +1172,138 @@ function isRetryableWakeError(errorMsg: string | null): boolean {
   );
 }
 
-/**
- * Reconciles a lost SW acknowledgement against committed chrome.storage.sync state
- * for naturally idempotent mutations so already-committed changes succeed cleanly
- * without prompting the user to blindly retry (R3-P2-01).
- */
-async function reconcileLostAck(mutation: StorageMutation): Promise<StorageMutationResult | null> {
-  try {
-    const raw = (await chrome.storage.sync.get(null)) as Record<string, unknown>;
-    const { preferences } = migratePreferences(raw);
+function isSafeBlindRetryMutation(mutation: StorageMutation): boolean {
+  switch (mutation.op) {
+    case 'add_custom_tool':
+      return Boolean(mutation.input.id?.trim());
+    case 'update_general':
+    case 'toggle_builtin':
+    case 'toggle_custom_tool':
+    case 'delete_custom_tool':
+      return true;
+    case 'toggle_pinned':
+      return mutation.pinned !== undefined;
+    default:
+      return false;
+  }
+}
 
-    switch (mutation.op) {
-      case 'add_custom_tool': {
-        const reqId = mutation.input.id?.trim();
-        if (!reqId) return null;
-        const found = preferences.customTools.find((t) => t.id === reqId);
-        return found ? { preferences, meta: { created: found } } : null;
-      }
-      case 'update_general': {
-        const p = mutation.patch;
-        const matches =
-          (p.openInNewTab === undefined || preferences.openInNewTab === p.openInNewTab) &&
-          (p.triggerPlacement === undefined ||
-            preferences.triggerPlacement === p.triggerPlacement) &&
-          (p.themeMode === undefined || preferences.themeMode === p.themeMode);
-        return matches ? { preferences } : null;
-      }
-      case 'toggle_builtin': {
-        const isDisabled = preferences.disabledBuiltins.includes(mutation.toolId);
-        return isDisabled === !mutation.enabled ? { preferences } : null;
-      }
-      case 'toggle_custom_tool': {
-        const found = preferences.customTools.find((t) => t.id === mutation.id);
-        return found && found.enabled === mutation.enabled ? { preferences } : null;
-      }
-      case 'toggle_pinned': {
-        if (mutation.pinned === undefined) return null;
-        const isPinned = preferences.pinnedToolIds.includes(mutation.toolId);
-        return isPinned === mutation.pinned
-          ? { preferences, meta: { pinned: isPinned, limitReached: false } }
-          : null;
-      }
-      case 'delete_custom_tool': {
-        return !preferences.customTools.some((t) => t.id === mutation.id) ? { preferences } : null;
-      }
-      default:
-        return null;
+async function matchCommittedSyncState(
+  mutation: StorageMutation
+): Promise<StorageMutationResult | null> {
+  const raw = (await chrome.storage.sync.get(null)) as Record<string, unknown>;
+  const { preferences } = migratePreferences(raw);
+
+  switch (mutation.op) {
+    case 'add_custom_tool': {
+      const reqId = mutation.input.id?.trim();
+      if (!reqId) return null;
+      const found = preferences.customTools.find((t) => t.id === reqId);
+      return found ? { preferences, meta: { created: found, reconciledFromStorage: true } } : null;
     }
+    case 'update_general': {
+      const p = mutation.patch;
+      const matches =
+        (p.openInNewTab === undefined || preferences.openInNewTab === p.openInNewTab) &&
+        (p.triggerPlacement === undefined || preferences.triggerPlacement === p.triggerPlacement) &&
+        (p.themeMode === undefined || preferences.themeMode === p.themeMode);
+      return matches ? { preferences, meta: { reconciledFromStorage: true } } : null;
+    }
+    case 'toggle_builtin': {
+      const isDisabled = preferences.disabledBuiltins.includes(mutation.toolId);
+      return isDisabled === !mutation.enabled
+        ? { preferences, meta: { reconciledFromStorage: true } }
+        : null;
+    }
+    case 'toggle_custom_tool': {
+      const found = preferences.customTools.find((t) => t.id === mutation.id);
+      return found && found.enabled === mutation.enabled
+        ? { preferences, meta: { reconciledFromStorage: true } }
+        : null;
+    }
+    case 'toggle_pinned': {
+      if (mutation.pinned === undefined) return null;
+      const isPinned = preferences.pinnedToolIds.includes(mutation.toolId);
+      return isPinned === mutation.pinned
+        ? {
+            preferences,
+            meta: { pinned: isPinned, limitReached: false, reconciledFromStorage: true },
+          }
+        : null;
+    }
+    case 'delete_custom_tool': {
+      return !preferences.customTools.some((t) => t.id === mutation.id)
+        ? { preferences, meta: { reconciledFromStorage: true } }
+        : null;
+    }
+    case 'move_builtin_tool': {
+      if (!mutation.targetNeighborId) return null;
+      const idx = preferences.builtinOrder.indexOf(mutation.toolId);
+      const neighborIdx = preferences.builtinOrder.indexOf(mutation.targetNeighborId);
+      if (idx === -1 || neighborIdx === -1) return null;
+      const landed =
+        mutation.direction === 'down' ? idx === neighborIdx + 1 : idx === neighborIdx - 1;
+      return landed ? { preferences, meta: { reconciledFromStorage: true } } : null;
+    }
+    case 'move_custom_tool': {
+      if (!mutation.targetNeighborId) return null;
+      const idx = preferences.customTools.findIndex((t) => t.id === mutation.id);
+      const neighborIdx = preferences.customTools.findIndex(
+        (t) => t.id === mutation.targetNeighborId
+      );
+      if (idx === -1 || neighborIdx === -1) return null;
+      const landed =
+        mutation.direction === 'down' ? idx === neighborIdx + 1 : idx === neighborIdx - 1;
+      return landed ? { preferences, meta: { reconciledFromStorage: true } } : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Reconciles a lost SW acknowledgement first against the SW's bounded chrome.storage.local
+ * mutationId receipt log (covers ALL mutations including moves/reorders), and then against
+ * committed chrome.storage.sync state for idempotent operations (R3-P2-01 / R4-P2-01).
+ */
+async function reconcileLostAck(
+  mutation: StorageMutation,
+  mutationId: string
+): Promise<StorageMutationResult | null> {
+  try {
+    const checkReceipt = async (): Promise<StorageMutationResult | null> => {
+      const receipts = await readPersistedMutationReceipts();
+      const hit = receipts.find((entry) => entry.id === mutationId);
+      if (!hit) return null;
+      const raw = (await chrome.storage.sync.get(null)) as Record<string, unknown>;
+      const { preferences } = migratePreferences(raw);
+      return {
+        preferences,
+        meta: { ...(hit.meta ?? {}), reconciledFromStorage: true },
+      };
+    };
+
+    const byReceipt = await checkReceipt();
+    if (byReceipt) {
+      return byReceipt;
+    }
+
+    const bySync = await matchCommittedSyncState(mutation);
+    if (bySync) {
+      return bySync;
+    }
+
+    // If port closed right while SW was flushing sync/local, check receipt once more briefly
+    if (typeof chrome !== 'undefined' && typeof chrome.storage?.local?.get === 'function') {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const delayedReceipt = await checkReceipt();
+      if (delayedReceipt) {
+        return delayedReceipt;
+      }
+      return await matchCommittedSyncState(mutation);
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -1112,7 +1314,7 @@ async function reconcileLostAck(mutation: StorageMutation): Promise<StorageMutat
  * Fail-closed in extension runtime: NEVER falls back to direct per-tab chrome.storage.sync.set
  * when chrome.runtime.sendMessage is present, preventing cross-tab race conditions or replay.
  * Uses an idempotent mutationId for a single bounded retry on transient SW cold-wake errors,
- * and reconciles lost acknowledgements against committed sync storage before reporting failure.
+ * and reconciles lost acknowledgements against SW local receipts & committed sync storage.
  */
 export async function executeStorageMutation(
   mutation: StorageMutation
@@ -1141,15 +1343,20 @@ export async function executeStorageMutation(
     }
 
     if (!attempt.response) {
-      // Check if the SW actually committed this idempotent mutation before the ack was dropped
-      const reconciled = await reconcileLostAck(preparedMutation);
+      // Check if the SW actually committed this mutation before the ack was dropped
+      const reconciled = await reconcileLostAck(preparedMutation, mutationId);
       if (reconciled) {
         return reconciled;
       }
+      if (isSafeBlindRetryMutation(preparedMutation)) {
+        throw new Error(
+          attempt.transportError
+            ? `Could not confirm save (${attempt.transportError}). Your change was not saved — you can safely retry.`
+            : 'Could not reach background sync worker. Your change was not saved — you can safely retry.'
+        );
+      }
       throw new Error(
-        attempt.transportError
-          ? `Could not confirm save (${attempt.transportError}). Your change was not saved — you can safely retry.`
-          : 'Could not reach background sync worker. Your change was not saved — you can safely retry.'
+        'Connection interrupted before save could be confirmed. Refreshed with the latest saved state from storage.'
       );
     }
 

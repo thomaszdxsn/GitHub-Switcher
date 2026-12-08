@@ -52,14 +52,24 @@ export async function saveBuiltinToolOrder(order: BuiltinToolId[]): Promise<User
 }
 
 /**
- * Atomically moves a built-in tool up or down against the SW's latest committed order
+ * Atomically moves a built-in tool up or down against the SW's latest committed order.
+ * Accepts optional targetNeighborId so retries or lost-ack reconciliation remain idempotent.
  */
 export async function moveBuiltinTool(
   toolId: BuiltinToolId,
-  direction: 'up' | 'down'
-): Promise<UserPreferencesV2> {
-  const result = await executeStorageMutation({ op: 'move_builtin_tool', toolId, direction });
-  return result.preferences;
+  direction: 'up' | 'down',
+  targetNeighborId?: BuiltinToolId
+): Promise<{ preferences: UserPreferencesV2; reconciled: boolean }> {
+  const result = await executeStorageMutation({
+    op: 'move_builtin_tool',
+    toolId,
+    direction,
+    targetNeighborId,
+  });
+  return {
+    preferences: result.preferences,
+    reconciled: Boolean(result.meta?.reconciledFromStorage),
+  };
 }
 
 /**
@@ -178,14 +188,24 @@ export async function reorderCustomTools(orderedIds: string[]): Promise<UserPref
 }
 
 /**
- * Atomically moves a custom tool up or down against the SW's latest committed list
+ * Atomically moves a custom tool up or down against the SW's latest committed list.
+ * Accepts optional targetNeighborId so retries or lost-ack reconciliation remain idempotent.
  */
 export async function moveCustomTool(
   id: string,
-  direction: 'up' | 'down'
-): Promise<UserPreferencesV2> {
-  const result = await executeStorageMutation({ op: 'move_custom_tool', id, direction });
-  return result.preferences;
+  direction: 'up' | 'down',
+  targetNeighborId?: string
+): Promise<{ preferences: UserPreferencesV2; reconciled: boolean }> {
+  const result = await executeStorageMutation({
+    op: 'move_custom_tool',
+    id,
+    direction,
+    targetNeighborId,
+  });
+  return {
+    preferences: result.preferences,
+    reconciled: Boolean(result.meta?.reconciledFromStorage),
+  };
 }
 
 /**

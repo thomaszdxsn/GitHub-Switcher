@@ -424,14 +424,53 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
       expect(trigger.isMounted()).toBe(false);
     });
 
-    it('falls back to edge capsule when pagehead-actions is absent after timeout', async () => {
+    it('falls back to edge capsule when pagehead-actions is absent after timeout and never lets recoverIfDetached preempt initial header wait (R4-N-01)', async () => {
       vi.useFakeTimers();
       Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
       const trigger = new RepoTrigger();
       const mountPromise = trigger.mount('header-pill', 'dark');
-      await vi.advanceTimersByTimeAsync(550);
+
+      // During the 500ms initial wait window, recoverIfDetached MUST NOT prematurely mount edge-capsule
+      expect(trigger.isWaitingForInitialAnchor()).toBe(true);
+      expect(trigger.hasCompletedInitialMount()).toBe(false);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await trigger.recoverIfDetached()).toBe(false);
+      expect(document.querySelector('[data-gs-trigger="edge-capsule"]')).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(300);
       const placed = await mountPromise;
       expect(placed).toBe('edge-capsule');
+      expect(trigger.isWaitingForInitialAnchor()).toBe(false);
+      expect(trigger.hasCompletedInitialMount()).toBe(true);
+      expect(trigger.getButtonElement()).not.toBeNull();
+
+      trigger.unmount();
+      expect(trigger.hasCompletedInitialMount()).toBe(false);
+      expect(await trigger.recoverIfDetached()).toBe(false);
+      vi.useRealTimers();
+    });
+
+    it('mounts directly into header-pill without edge-capsule flash when header appears at 400ms (R4-N-01)', async () => {
+      vi.useFakeTimers();
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      const trigger = new RepoTrigger();
+      const mountPromise = trigger.mount('header-pill', 'dark');
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await trigger.recoverIfDetached()).toBe(false);
+      expect(document.querySelector('[data-gs-trigger="edge-capsule"]')).toBeNull();
+
+      // Inject native header at 400ms (under 500ms timeout)
+      await vi.advanceTimersByTimeAsync(150);
+      const ul = document.createElement('ul');
+      ul.setAttribute('data-testid', 'repo-header-actions');
+      ul.innerHTML = '<li><button>Star</button></li>';
+      document.body.appendChild(ul);
+
+      const placed = await mountPromise;
+      expect(placed).toBe('header-pill');
+      expect(document.querySelector('[data-gs-trigger="edge-capsule"]')).toBeNull();
+      expect(document.querySelector('[data-gs-trigger="header-pill"]')).not.toBeNull();
       trigger.unmount();
       vi.useRealTimers();
     });

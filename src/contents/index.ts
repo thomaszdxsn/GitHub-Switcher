@@ -145,12 +145,67 @@ function closePopover(reason: PopoverCloseReason): void {
   }
 }
 
-async function openPopover(): Promise<void> {
-  if (!trigger || !popover) return;
-  if (!trigger.isMounted()) {
-    await trigger.recoverIfDetached();
+interface LifecycleSnapshot {
+  generation: number;
+  href: string;
+  contextKey: string;
+  trigger: RepoTrigger;
+  popover: LauncherPopover;
+}
+
+function captureLifecycleSnapshot(): LifecycleSnapshot | null {
+  if (!trigger || !popover) return null;
+  return {
+    generation: navGeneration,
+    href: window.location.href,
+    contextKey: currentContextKey,
+    trigger,
+    popover,
+  };
+}
+
+function isLifecycleSnapshotValid(snapshot: LifecycleSnapshot): boolean {
+  if (
+    snapshot.generation !== navGeneration ||
+    window.location.href !== snapshot.href ||
+    currentContextKey !== snapshot.contextKey ||
+    trigger !== snapshot.trigger ||
+    popover !== snapshot.popover
+  ) {
+    return false;
   }
-  const anchorRect = trigger.getAnchorRect();
+  const live = resolveCurrentPageContexts();
+  return Boolean(live.repoContext);
+}
+
+async function openPopover(): Promise<void> {
+  const snapshot = captureLifecycleSnapshot();
+  if (!snapshot) return;
+
+  if (!snapshot.trigger.isMounted()) {
+    if (
+      snapshot.trigger.isWaitingForInitialAnchor() ||
+      !snapshot.trigger.hasCompletedInitialMount()
+    ) {
+      return;
+    }
+    await snapshot.trigger.recoverIfDetached();
+    if (!isLifecycleSnapshotValid(snapshot) || !snapshot.trigger.isMounted()) {
+      return;
+    }
+  }
+
+  const { preferences } = await loadPreferencesV2();
+  if (!isLifecycleSnapshotValid(snapshot) || !snapshot.trigger.isMounted()) {
+    return;
+  }
+
+  currentPreferences = preferences;
+  currentTheme = resolveGitHubTheme(preferences.themeMode);
+
+  // Measure live button coordinates only after every async lifecycle check passes (R4-P1-01)
+  const buttonEl = snapshot.trigger.getButtonElement();
+  const anchorRect = buttonEl ? buttonEl.getBoundingClientRect() : snapshot.trigger.getAnchorRect();
   if (
     !anchorRect ||
     (anchorRect.width === 0 && anchorRect.height === 0 && !/jsdom/i.test(navigator.userAgent))
@@ -158,23 +213,29 @@ async function openPopover(): Promise<void> {
     return;
   }
 
-  const { preferences } = await loadPreferencesV2();
-  currentPreferences = preferences;
-  currentTheme = resolveGitHubTheme(preferences.themeMode);
-  trigger.setTheme(currentTheme);
+  snapshot.trigger.setTheme(currentTheme);
 
   const data = buildPopoverData();
-  if (!data) return;
+  if (!data || !isLifecycleSnapshotValid(snapshot) || !snapshot.trigger.isMounted()) {
+    return;
+  }
 
-  popover.show(data, anchorRect, trigger.getActivePlacement(), trigger.getHostElement(), {
-    focusInitial: true,
-  });
-  trigger.setExpanded(true);
+  snapshot.popover.show(
+    data,
+    anchorRect,
+    snapshot.trigger.getActivePlacement(),
+    snapshot.trigger.getHostElement(),
+    {
+      focusInitial: true,
+    }
+  );
+  snapshot.trigger.setExpanded(true);
 }
 
 function togglePopover(): void {
-  if (!popover) return;
-  if (popover.isOpen()) {
+  const snapshot = captureLifecycleSnapshot();
+  if (!snapshot) return;
+  if (snapshot.popover.isOpen()) {
     closePopover('keyboard');
   } else {
     void openPopover();
@@ -323,15 +384,22 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   if (contextUnchanged) {
     // If previously fell back to edge-capsule and native header is now present, upgrade smoothly
     if (trigger?.canUpgradeToHeader() && currentPreferences) {
-      await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
-      if (myGen !== navGeneration || window.location.href !== targetHref) {
+      const activeTrigger = trigger;
+      const activePopover = popover;
+      await activeTrigger.mount(currentPreferences.triggerPlacement, currentTheme);
+      if (
+        myGen !== navGeneration ||
+        window.location.href !== targetHref ||
+        trigger !== activeTrigger ||
+        popover !== activePopover
+      ) {
         return;
       }
-      if (popover?.isOpen() && trigger) {
-        popover.setTriggerHost(trigger.getHostElement());
-        const rect = trigger.getAnchorRect();
+      if (activePopover?.isOpen() && activeTrigger.isMounted()) {
+        activePopover.setTriggerHost(activeTrigger.getHostElement());
+        const rect = activeTrigger.getAnchorRect();
         if (rect) {
-          popover.reposition(rect, trigger.getActivePlacement());
+          activePopover.reposition(rect, activeTrigger.getActivePlacement());
         }
       }
     }
@@ -359,15 +427,22 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   if (isSameRepo && trigger?.isMounted()) {
     trigger.setTheme(currentTheme);
     if (trigger.canUpgradeToHeader()) {
-      await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
-      if (myGen !== navGeneration || window.location.href !== targetHref) {
+      const activeTrigger = trigger;
+      const activePopover = popover;
+      await activeTrigger.mount(currentPreferences.triggerPlacement, currentTheme);
+      if (
+        myGen !== navGeneration ||
+        window.location.href !== targetHref ||
+        trigger !== activeTrigger ||
+        popover !== activePopover
+      ) {
         return;
       }
-      if (popover?.isOpen() && trigger) {
-        popover.setTriggerHost(trigger.getHostElement());
-        const rect = trigger.getAnchorRect();
+      if (activePopover?.isOpen() && activeTrigger.isMounted()) {
+        activePopover.setTriggerHost(activeTrigger.getHostElement());
+        const rect = activeTrigger.getAnchorRect();
         if (rect) {
-          popover.reposition(rect, trigger.getActivePlacement());
+          activePopover.reposition(rect, activeTrigger.getActivePlacement());
         }
       }
     }
@@ -408,21 +483,46 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   nextPopover.setCallbacks({
     onClose: (reason) => closePopover(reason),
     onToggleNewTab: async (openInNewTab) => {
+      const gen = navGeneration;
+      const href = window.location.href;
       try {
         currentPreferences = await updatePreferencesV2({ openInNewTab });
-        refreshOpenPopover();
+        if (
+          trigger === nextTrigger &&
+          popover === nextPopover &&
+          gen === navGeneration &&
+          window.location.href === href
+        ) {
+          refreshOpenPopover();
+        }
       } catch (err) {
         warn('Failed to update openInNewTab:', err);
         const { preferences } = await loadPreferencesV2();
         currentPreferences = preferences;
-        refreshOpenPopover();
+        if (
+          trigger === nextTrigger &&
+          popover === nextPopover &&
+          gen === navGeneration &&
+          window.location.href === href
+        ) {
+          refreshOpenPopover();
+        }
       }
     },
     onOpenOptions: () => requestOpenOptionsPage(),
     onCustomToolAdded: async () => {
+      const gen = navGeneration;
+      const href = window.location.href;
       const { preferences } = await loadPreferencesV2();
       currentPreferences = preferences;
-      refreshOpenPopover();
+      if (
+        trigger === nextTrigger &&
+        popover === nextPopover &&
+        gen === navGeneration &&
+        window.location.href === href
+      ) {
+        refreshOpenPopover();
+      }
     },
   });
 
@@ -449,13 +549,17 @@ async function syncPageContext(forceRemount = false): Promise<void> {
 }
 
 function handleWindowResize(): void {
-  if (!trigger) return;
-  void trigger.handleViewportResize().then(() => {
-    if (popover?.isOpen() && trigger) {
-      popover.setTriggerHost(trigger.getHostElement());
-      const rect = trigger.getAnchorRect();
+  const snapshot = captureLifecycleSnapshot();
+  if (!snapshot || !snapshot.trigger.hasCompletedInitialMount()) return;
+  void snapshot.trigger.handleViewportResize().then(() => {
+    if (!isLifecycleSnapshotValid(snapshot) || !snapshot.trigger.isMounted()) {
+      return;
+    }
+    if (snapshot.popover.isOpen()) {
+      snapshot.popover.setTriggerHost(snapshot.trigger.getHostElement());
+      const rect = snapshot.trigger.getAnchorRect();
       if (rect) {
-        popover.reposition(rect, trigger.getActivePlacement());
+        snapshot.popover.reposition(rect, snapshot.trigger.getActivePlacement());
       }
     }
   });
@@ -474,13 +578,19 @@ function handleGlobalKeyDown(e: KeyboardEvent): void {
       currentContextKey = '';
       return;
     }
-    if (currentRepoContext && trigger) {
+    const snapshot = captureLifecycleSnapshot();
+    if (currentRepoContext && snapshot) {
       e.preventDefault();
       e.stopPropagation();
-      const gen = navGeneration;
-      if (!trigger.isMounted()) {
-        void trigger.recoverIfDetached().then(() => {
-          if (gen === navGeneration && trigger?.isMounted()) {
+      if (!snapshot.trigger.isMounted()) {
+        if (
+          snapshot.trigger.isWaitingForInitialAnchor() ||
+          !snapshot.trigger.hasCompletedInitialMount()
+        ) {
+          return;
+        }
+        void snapshot.trigger.recoverIfDetached().then(() => {
+          if (isLifecycleSnapshotValid(snapshot) && snapshot.trigger.isMounted()) {
             togglePopover();
           }
         });
@@ -497,6 +607,7 @@ async function handleStorageChange(
 ): Promise<void> {
   if (areaName !== 'sync') return;
 
+  const snapshot = captureLifecycleSnapshot();
   const prevPlacement = currentPreferences?.triggerPlacement;
   const { preferences } = await loadPreferencesV2();
   currentPreferences = preferences;
@@ -504,15 +615,17 @@ async function handleStorageChange(
   const nextTheme = resolveGitHubTheme(preferences.themeMode);
   currentTheme = nextTheme;
 
-  if (trigger?.isMounted()) {
-    trigger.setTheme(nextTheme);
+  if (snapshot && isLifecycleSnapshotValid(snapshot) && snapshot.trigger.isMounted()) {
+    snapshot.trigger.setTheme(nextTheme);
     if (prevPlacement && prevPlacement !== preferences.triggerPlacement) {
       closePopover('programmatic');
-      await trigger.mount(preferences.triggerPlacement, nextTheme);
+      await snapshot.trigger.mount(preferences.triggerPlacement, nextTheme);
+      if (!isLifecycleSnapshotValid(snapshot) || !snapshot.trigger.isMounted()) {
+        return;
+      }
     }
+    refreshOpenPopover();
   }
-
-  refreshOpenPopover();
 }
 
 function handleRuntimeMessage(
@@ -590,10 +703,20 @@ function cleanupAll(): void {
     if (
       currentRepoContext &&
       trigger &&
+      trigger.hasCompletedInitialMount() &&
+      !trigger.isWaitingForInitialAnchor() &&
       resolveCurrentPageContexts().repoContext &&
       (!trigger.isMounted() || trigger.canUpgradeToHeader())
     ) {
-      void trigger.recoverIfDetached();
+      const activeTrigger = trigger;
+      const gen = navGeneration;
+      const href = window.location.href;
+      void activeTrigger.recoverIfDetached().then((recovered) => {
+        if (!recovered) return;
+        if (gen !== navGeneration || window.location.href !== href || trigger !== activeTrigger) {
+          activeTrigger.unmount();
+        }
+      });
     }
   }, 250);
 
@@ -604,7 +727,7 @@ function cleanupAll(): void {
   try {
     const { preferences } = await loadPreferencesV2();
     currentPreferences = preferences;
-    await syncPageContext(true);
+    await syncPageContext(navGeneration === 0);
   } catch (error) {
     warn('Failed to initialize GitHub Switcher:', error);
   }

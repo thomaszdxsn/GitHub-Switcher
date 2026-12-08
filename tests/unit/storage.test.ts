@@ -21,6 +21,7 @@ function createMockSyncStorage(
   options: { asyncDelayMs?: number; wireBackground?: boolean } = {}
 ) {
   let store: Record<string, unknown> = { ...initial };
+  let localStore: Record<string, unknown> = {};
   const delay = () =>
     options.asyncDelayMs
       ? new Promise((resolve) => setTimeout(resolve, options.asyncDelayMs))
@@ -33,6 +34,15 @@ function createMockSyncStorage(
   const set = vi.fn(async (items: Record<string, unknown>) => {
     await delay();
     store = { ...store, ...structuredClone(items) };
+  });
+  const localGet = vi.fn(async (key?: string | string[] | null) => {
+    if (typeof key === 'string') {
+      return key in localStore ? { [key]: structuredClone(localStore[key]) } : {};
+    }
+    return structuredClone(localStore);
+  });
+  const localSet = vi.fn(async (items: Record<string, unknown>) => {
+    localStore = { ...localStore, ...structuredClone(items) };
   });
 
   const openOptionsPage = vi.fn().mockResolvedValue(undefined);
@@ -48,6 +58,7 @@ function createMockSyncStorage(
     value: {
       storage: {
         sync: { get, set },
+        local: { get: localGet, set: localSet },
       },
       runtime: {
         openOptionsPage,
@@ -59,7 +70,16 @@ function createMockSyncStorage(
     configurable: true,
   });
 
-  return { get, set, openOptionsPage, sendMessage, getStore: () => store };
+  return {
+    get,
+    set,
+    localGet,
+    localSet,
+    openOptionsPage,
+    sendMessage,
+    getStore: () => store,
+    getLocalStore: () => localStore,
+  };
 }
 
 describe('storage v2, serialized write queue, and lossless v1->v2 migration', () => {
@@ -517,7 +537,14 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
         toolId: 'github-dev',
         direction: 'down',
       })
-    ).rejects.toThrow(/Could not confirm save/);
+    ).rejects.toThrow(/Connection interrupted before save could be confirmed/);
+    await expect(
+      executeStorageMutation({
+        op: 'move_builtin_tool',
+        toolId: 'github-dev',
+        direction: 'down',
+      })
+    ).rejects.not.toThrow(/safely retry/i);
     await expect(
       executeStorageMutation({
         op: 'update_general',
@@ -549,7 +576,7 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
         op: 'toggle_pinned',
         toolId: 'nbviewer',
       })
-    ).rejects.toThrow(/Could not confirm save/);
+    ).rejects.toThrow(/Connection interrupted before save could be confirmed/);
 
     // Unknown built-in ID in reorder_builtin_relative throws cleanly
     await expect(
@@ -761,6 +788,189 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
       afterId: null,
     });
     expect(missingMoved.preferences.customTools).toHaveLength(2);
+  });
+
+  it('persists bounded local mutation receipts for cross-SW-restart move idempotency and lost-ack reconciliation (R4-P2-01)', async () => {
+    const mock = createMockSyncStorage({ ...DEFAULT_PREFERENCES_V2 }, { wireBackground: true });
+
+    // 1. Cross-SW-restart idempotency for move_builtin_tool with same mutationId:
+    // commits 0 -> 1 once, clears in-memory SW cache, replays exact mutationId -> stays at index 1 (NOT 2!)
+    const moveRes1 = await runSerializedStorageMutationLocally(
+      { op: 'move_builtin_tool', toolId: 'github-dev', direction: 'down' },
+      'm-move-restart-1'
+    );
+    expect(moveRes1.preferences.builtinOrder.indexOf('github-dev')).toBe(1);
+
+    clearBackgroundMutationCacheForTests();
+    const moveRes2 = await runSerializedStorageMutationLocally(
+      { op: 'move_builtin_tool', toolId: 'github-dev', direction: 'down' },
+      'm-move-restart-1'
+    );
+    expect(moveRes2.preferences.builtinOrder.indexOf('github-dev')).toBe(1);
+
+    // 2. targetNeighborId idempotent guard prevents double-stepping even with a new mutationId
+    const idempotentRepeat = await runSerializedStorageMutationLocally({
+      op: 'move_builtin_tool',
+      toolId: 'github-dev',
+      direction: 'down',
+      targetNeighborId: 'deepwiki',
+    });
+    expect(idempotentRepeat.preferences.builtinOrder.indexOf('github-dev')).toBe(1);
+
+    // 3. Lost-ack reconciliation via chrome.storage.local receipt for move_builtin_tool
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn(
+        (
+          msg: {
+            mutationId: string;
+            mutation: Parameters<typeof runSerializedStorageMutationLocally>[0];
+          },
+          cb: (resp: unknown) => void
+        ) => {
+          void runSerializedStorageMutationLocally(msg.mutation, msg.mutationId).then(() => {
+            // Simulate dropped ack after real SW committed sync + local receipt
+            cb(null);
+          });
+        }
+      ),
+      configurable: true,
+    });
+    const reconciledMove = await executeStorageMutation({
+      op: 'move_builtin_tool',
+      toolId: 'github-dev',
+      direction: 'down',
+      targetNeighborId: 'codewiki',
+    });
+    expect(reconciledMove.meta?.reconciledFromStorage).toBe(true);
+    expect(reconciledMove.preferences.builtinOrder.indexOf('github-dev')).toBe(2);
+
+    // 4. Custom tool move with targetNeighborId guard + lost-ack sync reconciliation
+    const c1 = await runSerializedStorageMutationLocally({
+      op: 'add_custom_tool',
+      input: { id: 'custom:c1', name: 'C1', urlTemplate: 'https://c1.dev/{owner}/{repo}' },
+    });
+    expect(c1.meta?.created?.id).toBe('custom:c1');
+    await runSerializedStorageMutationLocally({
+      op: 'add_custom_tool',
+      input: { id: 'custom:c2', name: 'C2', urlTemplate: 'https://c2.dev/{owner}/{repo}' },
+    });
+    const customMoved = await runSerializedStorageMutationLocally({
+      op: 'move_custom_tool',
+      id: 'custom:c1',
+      direction: 'down',
+      targetNeighborId: 'custom:c2',
+    });
+    expect(customMoved.preferences.customTools.map((t) => t.id)).toEqual([
+      'custom:c2',
+      'custom:c1',
+    ]);
+    // Replaying with same targetNeighborId is an idempotent no-op
+    const customMovedAgain = await runSerializedStorageMutationLocally({
+      op: 'move_custom_tool',
+      id: 'custom:c1',
+      direction: 'down',
+      targetNeighborId: 'custom:c2',
+    });
+    expect(customMovedAgain.preferences.customTools.map((t) => t.id)).toEqual([
+      'custom:c2',
+      'custom:c1',
+    ]);
+
+    // 5. Receipt log stays strictly bounded at 20 entries and never touches chrome.storage.sync
+    for (let i = 0; i < 25; i++) {
+      await runSerializedStorageMutationLocally(
+        { op: 'update_general', patch: { openInNewTab: i % 2 === 0 } },
+        `m-bound-${i}`
+      );
+    }
+    const localSnapshot = mock.getLocalStore();
+    const receipts = localSnapshot.gs_recent_mutation_receipts_v1 as Array<{ id: string }>;
+    expect(receipts).toHaveLength(20);
+    expect(receipts[0].id).toBe('m-bound-5');
+    expect(receipts[19].id).toBe('m-bound-24');
+    expect(mock.getStore()).not.toHaveProperty('gs_recent_mutation_receipts_v1');
+
+    // 6. Sync-only lost-ack reconciliation for move_builtin_tool & move_custom_tool (up & down)
+    // when chrome.storage.local has no receipt or throws
+    mock.localGet.mockRejectedValueOnce(new Error('local read unavailable'));
+    mock.localSet.mockRejectedValueOnce(new Error('local write unavailable'));
+    const upMoved = await runSerializedStorageMutationLocally(
+      {
+        op: 'move_builtin_tool',
+        toolId: 'github-dev',
+        direction: 'up',
+        targetNeighborId: 'codewiki',
+      },
+      'm-local-err-1'
+    );
+    expect(upMoved.preferences.builtinOrder.indexOf('github-dev')).toBe(1);
+    // Repeat up with targetNeighborId -> idempotent no-op
+    const upRepeat = await runSerializedStorageMutationLocally({
+      op: 'move_builtin_tool',
+      toolId: 'github-dev',
+      direction: 'up',
+      targetNeighborId: 'codewiki',
+    });
+    expect(upRepeat.preferences.builtinOrder.indexOf('github-dev')).toBe(1);
+
+    // Custom tool move up + repeat guard
+    const customUp = await runSerializedStorageMutationLocally({
+      op: 'move_custom_tool',
+      id: 'custom:c1',
+      direction: 'up',
+      targetNeighborId: 'custom:c2',
+    });
+    expect(customUp.preferences.customTools.map((t) => t.id)).toEqual(['custom:c1', 'custom:c2']);
+    const customUpRepeat = await runSerializedStorageMutationLocally({
+      op: 'move_custom_tool',
+      id: 'custom:c1',
+      direction: 'up',
+      targetNeighborId: 'custom:c2',
+    });
+    expect(customUpRepeat.preferences.customTools.map((t) => t.id)).toEqual([
+      'custom:c1',
+      'custom:c2',
+    ]);
+
+    // Sync state reconciliation for move_builtin_tool & move_custom_tool when local receipt is absent
+    mock.localGet.mockResolvedValue({ gs_recent_mutation_receipts_v1: 'corrupted-non-array' });
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn((_msg: unknown, cb: (resp: unknown) => void) => cb(null)),
+      configurable: true,
+    });
+    const syncRecBuiltin = await executeStorageMutation({
+      op: 'move_builtin_tool',
+      toolId: 'github-dev',
+      direction: 'up',
+      targetNeighborId: 'codewiki',
+    });
+    expect(syncRecBuiltin.meta?.reconciledFromStorage).toBe(true);
+
+    const syncRecCustom = await executeStorageMutation({
+      op: 'move_custom_tool',
+      id: 'custom:c1',
+      direction: 'up',
+      targetNeighborId: 'custom:c2',
+    });
+    expect(syncRecCustom.meta?.reconciledFromStorage).toBe(true);
+
+    // Missing tool or unlanded move fails closed with connection-interrupted message
+    await expect(
+      executeStorageMutation({
+        op: 'move_custom_tool',
+        id: 'custom:missing',
+        direction: 'down',
+        targetNeighborId: 'custom:c2',
+      })
+    ).rejects.toThrow(/Connection interrupted before save could be confirmed/);
+    await expect(
+      executeStorageMutation({
+        op: 'move_builtin_tool',
+        toolId: 'githistory',
+        direction: 'up',
+        targetNeighborId: 'deepwiki',
+      })
+    ).rejects.toThrow(/Connection interrupted before save could be confirmed/);
   });
 
   it('gracefully falls back to defaults when chrome.storage.sync throws', async () => {

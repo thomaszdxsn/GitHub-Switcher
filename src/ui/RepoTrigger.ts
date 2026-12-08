@@ -206,6 +206,8 @@ export class RepoTrigger {
   private integrityObserver: MutationObserver | null = null;
   private integrityTimer: ReturnType<typeof setTimeout> | null = null;
   private isMutatingDom = false;
+  private waitingForInitialAnchor = false;
+  private initialMountCompleted = false;
   private recentHeaderRemounts: number[] = [];
 
   public onToggle(callback: () => void): void {
@@ -226,12 +228,24 @@ export class RepoTrigger {
     return this.preferredPlacement;
   }
 
+  public getButtonElement(): HTMLButtonElement | null {
+    return this.button;
+  }
+
   public getAnchorRect(): DOMRect | null {
     return this.button ? this.button.getBoundingClientRect() : null;
   }
 
   public getHostElement(): HTMLElement | null {
     return this.host;
+  }
+
+  public isWaitingForInitialAnchor(): boolean {
+    return this.waitingForInitialAnchor;
+  }
+
+  public hasCompletedInitialMount(): boolean {
+    return this.initialMountCompleted;
   }
 
   public focus(): void {
@@ -288,12 +302,15 @@ export class RepoTrigger {
       (typeof window === 'undefined' || window.innerWidth >= MIN_HEADER_VIEWPORT_WIDTH);
 
     if (shouldTryHeader) {
+      this.waitingForInitialAnchor = true;
       const anchor = await this.waitForHeaderAnchor(HEADER_WAIT_TIMEOUT_MS);
       if (version !== this.mountVersion) {
         return this.activePlacement;
       }
+      this.waitingForInitialAnchor = false;
       if (anchor) {
         this.mountInHeader(anchor);
+        this.initialMountCompleted = true;
         this.startIntegrityWatch();
         this.onRemountCallback?.(this.host, 'header-pill');
         return 'header-pill';
@@ -304,7 +321,9 @@ export class RepoTrigger {
       return this.activePlacement;
     }
 
+    this.waitingForInitialAnchor = false;
     this.mountEdgeCapsule();
+    this.initialMountCompleted = true;
     this.startIntegrityWatch();
     this.onRemountCallback?.(this.host, 'edge-capsule');
     return 'edge-capsule';
@@ -315,7 +334,9 @@ export class RepoTrigger {
    * on the same URL, or upgrades an edge fallback to native header-pill once the header arrives.
    */
   public async recoverIfDetached(): Promise<boolean> {
-    if (this.isMutatingDom) return false;
+    if (this.isMutatingDom || this.waitingForInitialAnchor || !this.initialMountCompleted) {
+      return false;
+    }
     const version = this.mountVersion;
 
     // Case 1: Mounted in edge fallback, but native header anchor has now appeared
@@ -392,6 +413,8 @@ export class RepoTrigger {
 
   public unmount(): void {
     this.mountVersion += 1;
+    this.waitingForInitialAnchor = false;
+    this.initialMountCompleted = false;
     this.stopIntegrityWatch();
     this.cancelPendingWait();
     this.unmountDomOnly();

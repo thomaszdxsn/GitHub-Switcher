@@ -772,15 +772,27 @@ export class OptionsController {
       });
     });
 
-    // Keyboard Up/Down reordering for built-in tools via atomic SW move intent (R2-P1-02 / P2-06)
+    // Keyboard Up/Down reordering for built-in tools via atomic SW move intent (R2-P1-02 / R4-P2-01)
     scope.querySelectorAll<HTMLButtonElement>('[data-action="move-builtin"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (!this.preferences) return;
         const id = btn.dataset.builtinId as BuiltinToolId;
         const direction = btn.dataset.dir === 'up' ? 'up' : 'down';
+        const currentOrder = this.preferences.builtinOrder;
+        const currentIdx = currentOrder.indexOf(id);
+        const neighborIdx = direction === 'up' ? currentIdx - 1 : currentIdx + 1;
+        const targetNeighborId =
+          neighborIdx >= 0 && neighborIdx < currentOrder.length
+            ? currentOrder[neighborIdx]
+            : undefined;
 
         try {
-          this.preferences = await moveBuiltinTool(id, direction);
+          const { preferences, reconciled } = await moveBuiltinTool(
+            id,
+            direction,
+            targetNeighborId
+          );
+          this.preferences = preferences;
           this.render();
           const newIdx = this.preferences.builtinOrder.indexOf(id);
           const preferredDir =
@@ -795,7 +807,11 @@ export class OptionsController {
               `[data-action="move-builtin"][data-builtin-id="${safeCssEscape(id)}"][data-dir="${preferredDir}"]`
             )
             ?.focus();
-          this.showToast('Built-in tool order saved.');
+          this.showToast(
+            reconciled
+              ? 'Synced with latest saved built-in tool order.'
+              : 'Built-in tool order saved.'
+          );
         } catch (err) {
           await this.reloadCommittedPreferencesOnError();
           this.showToast(
@@ -806,16 +822,24 @@ export class OptionsController {
       });
     });
 
-    // Keyboard Up/Down reordering for custom tools via atomic SW move intent (R2-P1-02 / P2-06)
+    // Keyboard Up/Down reordering for custom tools via atomic SW move intent (R2-P1-02 / R4-P2-01)
     scope.querySelectorAll<HTMLButtonElement>('[data-action="move-custom"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (!this.preferences) return;
         const id = btn.dataset.customId;
         if (!id) return;
         const direction = btn.dataset.dir === 'up' ? 'up' : 'down';
+        const currentTools = this.preferences.customTools;
+        const currentIdx = currentTools.findIndex((t) => t.id === id);
+        const neighborIdx = direction === 'up' ? currentIdx - 1 : currentIdx + 1;
+        const targetNeighborId =
+          neighborIdx >= 0 && neighborIdx < currentTools.length
+            ? currentTools[neighborIdx].id
+            : undefined;
 
         try {
-          this.preferences = await moveCustomTool(id, direction);
+          const { preferences, reconciled } = await moveCustomTool(id, direction, targetNeighborId);
+          this.preferences = preferences;
           this.render();
           const newIdx = this.preferences.customTools.findIndex((t) => t.id === id);
           const preferredDir =
@@ -830,7 +854,9 @@ export class OptionsController {
               `[data-action="move-custom"][data-custom-id="${safeCssEscape(id)}"][data-dir="${preferredDir}"]`
             )
             ?.focus();
-          this.showToast('Custom tool order saved.');
+          this.showToast(
+            reconciled ? 'Synced with latest saved custom tool order.' : 'Custom tool order saved.'
+          );
         } catch (err) {
           await this.reloadCommittedPreferencesOnError();
           this.showToast(

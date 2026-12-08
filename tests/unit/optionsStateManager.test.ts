@@ -166,6 +166,15 @@ describe('optionsStateManager (v2)', () => {
     });
     expect(relBuiltin.builtinOrder[0]).toBe('stackblitz');
 
+    // Keyboard atomic move helpers with targetNeighborId
+    const movedB = await optionsStateManager.moveBuiltinTool('stackblitz', 'down', 'github-dev');
+    expect(movedB.preferences.builtinOrder[1]).toBe('stackblitz');
+    expect(movedB.reconciled).toBe(false);
+
+    const movedC = await optionsStateManager.moveCustomTool(first.id, 'down', second.id);
+    expect(movedC.preferences.customTools.map((t) => t.id)).toEqual([second.id, first.id]);
+    expect(movedC.reconciled).toBe(false);
+
     // Delete first tool
     const afterDelete = await optionsStateManager.deleteCustomTool(first.id);
     expect(afterDelete.customTools).toHaveLength(1);
