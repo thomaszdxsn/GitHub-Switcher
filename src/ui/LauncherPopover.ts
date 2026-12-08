@@ -10,6 +10,7 @@
 
 import { getBrandIconSvg, getToolIconSvg, UI_ICONS } from '@/lib/icons';
 import { addCustomTool } from '@/lib/optionsStateManager';
+import { createCustomToolId } from '@/lib/storage';
 import type {
   FileContext,
   RepositoryContext,
@@ -893,6 +894,7 @@ export class LauncherPopover {
   private lastSignature = '';
   private viewMode: 'list' | 'quick-add' = 'list';
   private inlineNotice: string | null = null;
+  private quickAddDraftId: string | null = null;
   private outsideListenerBound = false;
   private triggerHostRef: HTMLElement | null = null;
 
@@ -1336,6 +1338,7 @@ export class LauncherPopover {
     );
     quickAddBtn?.addEventListener('click', () => {
       this.inlineNotice = null;
+      this.quickAddDraftId = createCustomToolId();
       this.viewMode = 'quick-add';
       this.render();
       this.shadow?.querySelector<HTMLInputElement>('#gs-qa-name')?.focus();
@@ -1352,6 +1355,7 @@ export class LauncherPopover {
 
     const backBtn = this.shadow.querySelector<HTMLButtonElement>('[data-action="qa-back"]');
     backBtn?.addEventListener('click', () => {
+      this.quickAddDraftId = null;
       this.viewMode = 'list';
       this.render();
       // Restore focus logically to "+ Add Custom Tool" trigger
@@ -1433,14 +1437,19 @@ export class LauncherPopover {
       }
       const urlTemplate = rawTemplate.trim();
 
+      if (!this.quickAddDraftId) {
+        this.quickAddDraftId = createCustomToolId();
+      }
       saveBtn.disabled = true;
       try {
         await addCustomTool({
+          id: this.quickAddDraftId,
           name,
           urlTemplate: rawTemplate,
           requiresFilePath: validation.usesFilePlaceholders,
           enabled: true,
         });
+        this.quickAddDraftId = null;
 
         const canLaunchNow =
           !validation.usesFilePlaceholders || Boolean(this.currentData.fileContext);

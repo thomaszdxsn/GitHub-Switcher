@@ -63,6 +63,27 @@ export async function moveBuiltinTool(
 }
 
 /**
+ * Atomically repositions a built-in tool relative to its neighbor anchors on the SW's latest list
+ */
+export async function reorderBuiltinRelative(
+  toolId: BuiltinToolId,
+  anchors: {
+    beforeId: BuiltinToolId | null;
+    afterId: BuiltinToolId | null;
+    fallbackIndex?: number;
+  }
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({
+    op: 'reorder_builtin_relative',
+    toolId,
+    beforeId: anchors.beforeId,
+    afterId: anchors.afterId,
+    fallbackIndex: anchors.fallbackIndex,
+  });
+  return result.preferences;
+}
+
+/**
  * Enables or disables a built-in tool via serialized background write queue
  */
 export async function toggleBuiltinToolEnabled(
@@ -74,14 +95,18 @@ export async function toggleBuiltinToolEnabled(
 }
 
 /**
- * Pins or unpins a tool for the Popup 2x2 Quick Launch grid (max 4)
+ * Pins or unpins a tool for the Popup 2x2 Quick Launch grid (max 4).
+ * Accepts an explicit target boolean for idempotent retries.
  */
-export async function toggleToolPinned(toolId: string): Promise<{
+export async function toggleToolPinned(
+  toolId: string,
+  pinned?: boolean
+): Promise<{
   preferences: UserPreferencesV2;
   pinned: boolean;
   limitReached: boolean;
 }> {
-  const result = await executeStorageMutation({ op: 'toggle_pinned', toolId });
+  const result = await executeStorageMutation({ op: 'toggle_pinned', toolId, pinned });
   return {
     preferences: result.preferences,
     pinned: Boolean(result.meta?.pinned),
@@ -160,5 +185,26 @@ export async function moveCustomTool(
   direction: 'up' | 'down'
 ): Promise<UserPreferencesV2> {
   const result = await executeStorageMutation({ op: 'move_custom_tool', id, direction });
+  return result.preferences;
+}
+
+/**
+ * Atomically repositions a custom tool relative to its neighbor anchors on the SW's latest list
+ */
+export async function reorderCustomRelative(
+  id: string,
+  anchors: {
+    beforeId: string | null;
+    afterId: string | null;
+    fallbackIndex?: number;
+  }
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({
+    op: 'reorder_custom_relative',
+    id,
+    beforeId: anchors.beforeId,
+    afterId: anchors.afterId,
+    fallbackIndex: anchors.fallbackIndex,
+  });
   return result.preferences;
 }

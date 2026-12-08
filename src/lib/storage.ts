@@ -47,6 +47,8 @@ export const DEFAULT_PREFERENCES_V2: UserPreferencesV2 = {
  * Input payload for creating or updating a custom URL tool
  */
 export interface CustomToolInput {
+  /** Optional client-allocated stable ID for cross-restart idempotent add retries */
+  id?: string;
   name: string;
   subtitle?: string;
   urlTemplate: string;
@@ -70,15 +72,29 @@ export type StorageMutation =
     }
   | { op: 'save_builtin_order'; order: BuiltinToolId[] }
   | { op: 'move_builtin_tool'; toolId: BuiltinToolId; direction: 'up' | 'down' }
+  | {
+      op: 'reorder_builtin_relative';
+      toolId: BuiltinToolId;
+      beforeId: BuiltinToolId | null;
+      afterId: BuiltinToolId | null;
+      fallbackIndex?: number;
+    }
   | { op: 'toggle_builtin'; toolId: BuiltinToolId; enabled: boolean }
-  | { op: 'toggle_pinned'; toolId: string }
+  | { op: 'toggle_pinned'; toolId: string; pinned?: boolean }
   | { op: 'reset_builtins' }
   | { op: 'add_custom_tool'; input: CustomToolInput }
   | { op: 'update_custom_tool'; id: string; input: CustomToolInput }
   | { op: 'delete_custom_tool'; id: string }
   | { op: 'toggle_custom_tool'; id: string; enabled: boolean }
   | { op: 'reorder_custom_tools'; orderedIds: string[] }
-  | { op: 'move_custom_tool'; id: string; direction: 'up' | 'down' };
+  | { op: 'move_custom_tool'; id: string; direction: 'up' | 'down' }
+  | {
+      op: 'reorder_custom_relative';
+      id: string;
+      beforeId: string | null;
+      afterId: string | null;
+      fallbackIndex?: number;
+    };
 
 export interface StorageMutationMeta {
   created?: CustomToolEntry;
@@ -543,6 +559,50 @@ export function toLegacyPreferencesView(prefs: UserPreferencesV2): {
   };
 }
 
+function applyRelativeReorder<T>(
+  items: readonly T[],
+  getId: (item: T) => string,
+  movedId: string,
+  beforeId: string | null,
+  afterId: string | null,
+  fallbackIndex?: number
+): T[] {
+  const movedItem = items.find((item) => getId(item) === movedId);
+  if (!movedItem) {
+    return [...items];
+  }
+  const rest = items.filter((item) => getId(item) !== movedId);
+  let insertIdx = rest.length;
+
+  if (beforeId) {
+    const idx = rest.findIndex((item) => getId(item) === beforeId);
+    if (idx !== -1) {
+      insertIdx = idx;
+    } else if (afterId) {
+      const afterIdx = rest.findIndex((item) => getId(item) === afterId);
+      if (afterIdx !== -1) {
+        insertIdx = afterIdx + 1;
+      } else if (fallbackIndex !== undefined) {
+        insertIdx = Math.max(0, Math.min(rest.length, fallbackIndex));
+      }
+    } else if (fallbackIndex !== undefined) {
+      insertIdx = Math.max(0, Math.min(rest.length, fallbackIndex));
+    }
+  } else if (afterId) {
+    const afterIdx = rest.findIndex((item) => getId(item) === afterId);
+    if (afterIdx !== -1) {
+      insertIdx = afterIdx + 1;
+    } else if (fallbackIndex !== undefined) {
+      insertIdx = Math.max(0, Math.min(rest.length, fallbackIndex));
+    }
+  } else if (fallbackIndex !== undefined) {
+    insertIdx = Math.max(0, Math.min(rest.length, fallbackIndex));
+  }
+
+  rest.splice(insertIdx, 0, movedItem);
+  return rest;
+}
+
 /**
  * Pure domain reducer applying an atomic StorageMutation against the latest preferences.
  * Returns both the next full preferences and the minimal changed storage keys to write.
@@ -614,6 +674,24 @@ export function applyStorageMutation(
       break;
     }
 
+    case 'reorder_builtin_relative': {
+      if (!VALID_BUILTIN_IDS.has(mutation.toolId)) {
+        throw new Error(`Unknown built-in tool: ${mutation.toolId}`);
+      }
+      const reordered = applyRelativeReorder(
+        current.builtinOrder,
+        (id) => id,
+        mutation.toolId,
+        mutation.beforeId,
+        mutation.afterId,
+        mutation.fallbackIndex
+      );
+      next = { ...current, builtinOrder: reordered };
+      patch.builtinOrder = next.builtinOrder;
+      patch.toolOrder = toLegacyPreferencesView(next).toolOrder;
+      break;
+    }
+
     case 'toggle_builtin': {
       if (!VALID_BUILTIN_IDS.has(mutation.toolId)) {
         throw new Error(`Unknown built-in tool: ${mutation.toolId}`);
@@ -644,17 +722,31 @@ export function applyStorageMutation(
 
     case 'toggle_pinned': {
       const isPinned = current.pinnedToolIds.includes(mutation.toolId);
-      if (isPinned) {
+      const wantPinned = mutation.pinned !== undefined ? mutation.pinned : !isPinned;
+
+      if (!wantPinned) {
+        if (!isPinned) {
+          next = current;
+          meta = { pinned: false, limitReached: false };
+          break;
+        }
         next = {
           ...current,
           pinnedToolIds: current.pinnedToolIds.filter((id) => id !== mutation.toolId),
         };
         patch.pinnedToolIds = next.pinnedToolIds;
         meta = { pinned: false, limitReached: false };
-      } else if (current.pinnedToolIds.length >= MAX_PINNED_TOOLS) {
-        next = current;
-        meta = { pinned: false, limitReached: true };
       } else {
+        if (isPinned) {
+          next = current;
+          meta = { pinned: true, limitReached: false };
+          break;
+        }
+        if (current.pinnedToolIds.length >= MAX_PINNED_TOOLS) {
+          next = current;
+          meta = { pinned: false, limitReached: true };
+          break;
+        }
         next = {
           ...current,
           pinnedToolIds: [...current.pinnedToolIds, mutation.toolId],
@@ -682,6 +774,22 @@ export function applyStorageMutation(
     }
 
     case 'add_custom_tool': {
+      const requestedId =
+        typeof mutation.input.id === 'string' && mutation.input.id.trim()
+          ? mutation.input.id.trim()
+          : null;
+
+      // Cross-restart idempotent deduplication: if a client-allocated ID already exists
+      // in committed sync storage, return the existing tool without duplicating (R3-P2-01)
+      if (requestedId) {
+        const existing = current.customTools.find((t) => t.id === requestedId);
+        if (existing) {
+          next = current;
+          meta = { created: existing };
+          break;
+        }
+      }
+
       if (current.customTools.length >= MAX_CUSTOM_TOOLS) {
         throw new Error(`Maximum of ${MAX_CUSTOM_TOOLS} custom tools reached.`);
       }
@@ -690,7 +798,7 @@ export function applyStorageMutation(
         throw new Error(validation.error || 'Invalid custom tool.');
       }
       const created: CustomToolEntry = {
-        id: createCustomToolId(),
+        id: requestedId || createCustomToolId(),
         ...validation.normalized,
       };
       next = {
@@ -806,6 +914,23 @@ export function applyStorageMutation(
       next = {
         ...current,
         customTools: list,
+      };
+      patch.customTools = next.customTools;
+      break;
+    }
+
+    case 'reorder_custom_relative': {
+      const reordered = applyRelativeReorder(
+        current.customTools,
+        (t) => t.id,
+        mutation.id,
+        mutation.beforeId,
+        mutation.afterId,
+        mutation.fallbackIndex
+      );
+      next = {
+        ...current,
+        customTools: reordered,
       };
       patch.customTools = next.customTools;
       break;
@@ -931,10 +1056,63 @@ function isRetryableWakeError(errorMsg: string | null): boolean {
 }
 
 /**
+ * Reconciles a lost SW acknowledgement against committed chrome.storage.sync state
+ * for naturally idempotent mutations so already-committed changes succeed cleanly
+ * without prompting the user to blindly retry (R3-P2-01).
+ */
+async function reconcileLostAck(mutation: StorageMutation): Promise<StorageMutationResult | null> {
+  try {
+    const raw = (await chrome.storage.sync.get(null)) as Record<string, unknown>;
+    const { preferences } = migratePreferences(raw);
+
+    switch (mutation.op) {
+      case 'add_custom_tool': {
+        const reqId = mutation.input.id?.trim();
+        if (!reqId) return null;
+        const found = preferences.customTools.find((t) => t.id === reqId);
+        return found ? { preferences, meta: { created: found } } : null;
+      }
+      case 'update_general': {
+        const p = mutation.patch;
+        const matches =
+          (p.openInNewTab === undefined || preferences.openInNewTab === p.openInNewTab) &&
+          (p.triggerPlacement === undefined ||
+            preferences.triggerPlacement === p.triggerPlacement) &&
+          (p.themeMode === undefined || preferences.themeMode === p.themeMode);
+        return matches ? { preferences } : null;
+      }
+      case 'toggle_builtin': {
+        const isDisabled = preferences.disabledBuiltins.includes(mutation.toolId);
+        return isDisabled === !mutation.enabled ? { preferences } : null;
+      }
+      case 'toggle_custom_tool': {
+        const found = preferences.customTools.find((t) => t.id === mutation.id);
+        return found && found.enabled === mutation.enabled ? { preferences } : null;
+      }
+      case 'toggle_pinned': {
+        if (mutation.pinned === undefined) return null;
+        const isPinned = preferences.pinnedToolIds.includes(mutation.toolId);
+        return isPinned === mutation.pinned
+          ? { preferences, meta: { pinned: isPinned, limitReached: false } }
+          : null;
+      }
+      case 'delete_custom_tool': {
+        return !preferences.customTools.some((t) => t.id === mutation.id) ? { preferences } : null;
+      }
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Executes a storage mutation through the single Background Service Worker mutex.
  * Fail-closed in extension runtime: NEVER falls back to direct per-tab chrome.storage.sync.set
  * when chrome.runtime.sendMessage is present, preventing cross-tab race conditions or replay.
- * Uses an idempotent mutationId for a single bounded retry on transient SW cold-wake errors.
+ * Uses an idempotent mutationId for a single bounded retry on transient SW cold-wake errors,
+ * and reconciles lost acknowledgements against committed sync storage before reporting failure.
  */
 export async function executeStorageMutation(
   mutation: StorageMutation
@@ -944,20 +1122,34 @@ export async function executeStorageMutation(
     typeof chrome !== 'undefined' &&
     typeof chrome.runtime?.sendMessage === 'function'
   ) {
+    // Ensure client-allocated stable ID on add_custom_tool even if caller omitted one
+    const preparedMutation: StorageMutation =
+      mutation.op === 'add_custom_tool' && !mutation.input.id
+        ? {
+            op: 'add_custom_tool',
+            input: { ...mutation.input, id: createCustomToolId() },
+          }
+        : mutation;
+
     const mutationId = generateMutationId();
-    let attempt = await sendMutationOnce(mutationId, mutation);
+    let attempt = await sendMutationOnce(mutationId, preparedMutation);
 
     // Single idempotent retry with the exact same mutationId for SW cold wake
     if (!attempt.response && isRetryableWakeError(attempt.transportError)) {
       await new Promise((resolve) => setTimeout(resolve, 120));
-      attempt = await sendMutationOnce(mutationId, mutation);
+      attempt = await sendMutationOnce(mutationId, preparedMutation);
     }
 
     if (!attempt.response) {
+      // Check if the SW actually committed this idempotent mutation before the ack was dropped
+      const reconciled = await reconcileLostAck(preparedMutation);
+      if (reconciled) {
+        return reconciled;
+      }
       throw new Error(
         attempt.transportError
-          ? `Could not save settings (${attempt.transportError}). Please retry.`
-          : 'Could not reach background sync worker. Please retry.'
+          ? `Could not confirm save (${attempt.transportError}). Your change was not saved — you can safely retry.`
+          : 'Could not reach background sync worker. Your change was not saved — you can safely retry.'
       );
     }
 

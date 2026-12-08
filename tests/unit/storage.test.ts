@@ -401,8 +401,215 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
 
     await expect(
       executeStorageMutation({ op: 'update_general', patch: { themeMode: 'dark' } })
-    ).rejects.toThrow(/Could not save settings/);
+    ).rejects.toThrow(/Could not confirm save/);
     expect(mock.set).not.toHaveBeenCalled();
+
+    // Cross-restart idempotent deduplication: even after SW memory cache clears (simulating SW/Chrome restart),
+    // resending add_custom_tool with the same client-allocated ID returns the existing tool with ZERO duplicate!
+    const stableId = 'custom:cross-restart-stable';
+    const r1 = await runSerializedStorageMutationLocally({
+      op: 'add_custom_tool',
+      input: {
+        id: stableId,
+        name: 'OnceAcrossRestart',
+        urlTemplate: 'https://once.example.com/{owner}/{repo}',
+      },
+    });
+    clearBackgroundMutationCacheForTests();
+    const r2 = await runSerializedStorageMutationLocally({
+      op: 'add_custom_tool',
+      input: {
+        id: stableId,
+        name: 'OnceAcrossRestart',
+        urlTemplate: 'https://once.example.com/{owner}/{repo}',
+      },
+    });
+    expect(r1.meta?.created?.id).toBe(stableId);
+    expect(r2.meta?.created?.id).toBe(stableId);
+    expect(r2.preferences.customTools.filter((t) => t.id === stableId)).toHaveLength(1);
+
+    // Lost-ack reconciliation: SW commits the write then drops the ack -> executeStorageMutation
+    // reconciles against committed sync storage and resolves as success instead of prompting blind retry!
+    const lostAckId = 'custom:lost-ack-committed';
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn((msg: { mutation: unknown }, cb: (resp: unknown) => void) => {
+        void runSerializedStorageMutationLocally(
+          msg.mutation as Parameters<typeof runSerializedStorageMutationLocally>[0]
+        ).then(() => {
+          // Drop acknowledgement after commit succeeded
+          cb(null);
+        });
+      }),
+      configurable: true,
+    });
+    const reconciled = await executeStorageMutation({
+      op: 'add_custom_tool',
+      input: {
+        id: lostAckId,
+        name: 'LostAckCommitted',
+        urlTemplate: 'https://lostack.example.com/{owner}/{repo}',
+      },
+    });
+    expect(reconciled.meta?.created?.id).toBe(lostAckId);
+    expect(reconciled.preferences.customTools.filter((t) => t.id === lostAckId)).toHaveLength(1);
+
+    // Lost-ack reconciliation also covers update_general, toggle_builtin, toggle_custom_tool, toggle_pinned, delete_custom_tool
+    const recGeneral = await executeStorageMutation({
+      op: 'update_general',
+      patch: { openInNewTab: false, triggerPlacement: 'edge-capsule', themeMode: 'dark' },
+    });
+    expect(recGeneral.preferences.openInNewTab).toBe(false);
+
+    const recBuiltin = await executeStorageMutation({
+      op: 'toggle_builtin',
+      toolId: 'githistory',
+      enabled: false,
+    });
+    expect(recBuiltin.preferences.disabledBuiltins).toContain('githistory');
+
+    const recCustomToggle = await executeStorageMutation({
+      op: 'toggle_custom_tool',
+      id: lostAckId,
+      enabled: false,
+    });
+    expect(recCustomToggle.preferences.customTools.find((t) => t.id === lostAckId)?.enabled).toBe(
+      false
+    );
+
+    const recPin = await executeStorageMutation({
+      op: 'toggle_pinned',
+      toolId: 'gitdiagram',
+      pinned: false,
+    });
+    expect(recPin.meta?.pinned).toBe(false);
+
+    const recDelete = await executeStorageMutation({
+      op: 'delete_custom_tool',
+      id: lostAckId,
+    });
+    expect(recDelete.preferences.customTools.some((t) => t.id === lostAckId)).toBe(false);
+
+    // Uncommitted lost-ack for add_custom_tool, delete_custom_tool, toggle_builtin, and default op fails closed!
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn((_msg: unknown, cb: (resp: unknown) => void) => cb(null)),
+      configurable: true,
+    });
+    await expect(
+      executeStorageMutation({
+        op: 'add_custom_tool',
+        input: {
+          id: 'custom:never-committed',
+          name: 'Uncommitted',
+          urlTemplate: 'https://uncommitted.example.com/{owner}/{repo}',
+        },
+      })
+    ).rejects.toThrow(/Could not confirm save/);
+    await expect(
+      executeStorageMutation({
+        op: 'toggle_pinned',
+        toolId: 'nbviewer',
+        pinned: true,
+      })
+    ).rejects.toThrow(/Could not confirm save/);
+    await expect(
+      executeStorageMutation({
+        op: 'move_builtin_tool',
+        toolId: 'github-dev',
+        direction: 'down',
+      })
+    ).rejects.toThrow(/Could not confirm save/);
+    await expect(
+      executeStorageMutation({
+        op: 'update_general',
+        patch: { openInNewTab: true, triggerPlacement: 'header-pill', themeMode: 'light' },
+      })
+    ).rejects.toThrow(/Could not confirm save/);
+    await expect(
+      executeStorageMutation({
+        op: 'toggle_builtin',
+        toolId: 'githistory',
+        enabled: true,
+      })
+    ).rejects.toThrow(/Could not confirm save/);
+    await expect(
+      executeStorageMutation({
+        op: 'toggle_custom_tool',
+        id: 'custom:missing-id',
+        enabled: true,
+      })
+    ).rejects.toThrow(/Could not confirm save/);
+    await expect(
+      executeStorageMutation({
+        op: 'delete_custom_tool',
+        id: stableId,
+      })
+    ).rejects.toThrow(/Could not confirm save/);
+    await expect(
+      executeStorageMutation({
+        op: 'toggle_pinned',
+        toolId: 'nbviewer',
+      })
+    ).rejects.toThrow(/Could not confirm save/);
+
+    // Unknown built-in ID in reorder_builtin_relative throws cleanly
+    await expect(
+      runSerializedStorageMutationLocally({
+        op: 'reorder_builtin_relative',
+        toolId: 'invalid-id' as never,
+        beforeId: null,
+        afterId: null,
+      })
+    ).rejects.toThrow(/Unknown built-in tool/);
+
+    // applyRelativeReorder edge branches: deleted beforeId + deleted afterId with fallbackIndex, and no anchors at all
+    const relFallback = await runSerializedStorageMutationLocally({
+      op: 'reorder_builtin_relative',
+      toolId: 'githistory',
+      beforeId: 'missing-before' as never,
+      afterId: 'missing-after' as never,
+      fallbackIndex: 0,
+    });
+    expect(relFallback.preferences.builtinOrder[0]).toBe('githistory');
+
+    const relDeletedBeforeNoAfter = await runSerializedStorageMutationLocally({
+      op: 'reorder_builtin_relative',
+      toolId: 'githistory',
+      beforeId: 'missing-before' as never,
+      afterId: null,
+      fallbackIndex: 2,
+    });
+    expect(relDeletedBeforeNoAfter.preferences.builtinOrder[2]).toBe('githistory');
+
+    const relDeletedAfterFallback = await runSerializedStorageMutationLocally({
+      op: 'reorder_builtin_relative',
+      toolId: 'githistory',
+      beforeId: null,
+      afterId: 'missing-after' as never,
+      fallbackIndex: 1,
+    });
+    expect(relDeletedAfterFallback.preferences.builtinOrder[1]).toBe('githistory');
+
+    const relAppend = await runSerializedStorageMutationLocally({
+      op: 'reorder_builtin_relative',
+      toolId: 'githistory',
+      beforeId: null,
+      afterId: null,
+    });
+    expect(relAppend.preferences.builtinOrder[8]).toBe('githistory');
+
+    // Explicit target pinned boolean is naturally idempotent
+    const pinTrue1 = await runSerializedStorageMutationLocally({
+      op: 'toggle_pinned',
+      toolId: 'codewiki',
+      pinned: true,
+    });
+    const pinTrue2 = await runSerializedStorageMutationLocally({
+      op: 'toggle_pinned',
+      toolId: 'codewiki',
+      pinned: true,
+    });
+    expect(pinTrue1.meta?.pinned).toBe(true);
+    expect(pinTrue2.meta?.pinned).toBe(true);
 
     // Simulate idempotent SW deduplication: same mutationId delivered twice adds custom tool ONLY ONCE
     const resp1 = vi.fn();
@@ -497,6 +704,63 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
       b.meta?.created?.id,
       a.meta?.created?.id,
     ]);
+
+    // R3-P2-02: Relative anchor drag-reorder preserves concurrent unrelated moves!
+    // Window A moves deepwiki to #1; Window B's delayed drag places stackblitz before codesandbox
+    await executeStorageMutation({
+      op: 'move_builtin_tool',
+      toolId: 'deepwiki',
+      direction: 'up',
+    });
+    const afterRelativeDrag = await executeStorageMutation({
+      op: 'reorder_builtin_relative',
+      toolId: 'stackblitz',
+      beforeId: 'codesandbox',
+      afterId: 'codewiki',
+    });
+    expect(afterRelativeDrag.preferences.builtinOrder[0]).toBe('deepwiki');
+    const sbIdx = afterRelativeDrag.preferences.builtinOrder.indexOf('stackblitz');
+    const csIdx = afterRelativeDrag.preferences.builtinOrder.indexOf('codesandbox');
+    expect(sbIdx).toBe(csIdx - 1);
+
+    // Custom relative reorder with deleted beforeId falls back cleanly to afterId / fallbackIndex
+    const afterCustomRel = await executeStorageMutation({
+      op: 'reorder_custom_relative',
+      id: a.meta?.created?.id as string,
+      beforeId: 'custom:deleted-anchor',
+      afterId: b.meta?.created?.id as string,
+      fallbackIndex: 0,
+    });
+    expect(afterCustomRel.preferences.customTools.map((t) => t.id)).toEqual([
+      b.meta?.created?.id,
+      a.meta?.created?.id,
+    ]);
+
+    // Relative reorder fallback branches: beforeId=null + afterId=null uses fallbackIndex; missing movedId is no-op
+    const byFallback = await executeStorageMutation({
+      op: 'reorder_custom_relative',
+      id: a.meta?.created?.id as string,
+      beforeId: null,
+      afterId: null,
+      fallbackIndex: 0,
+    });
+    expect(byFallback.preferences.customTools[0].id).toBe(a.meta?.created?.id);
+
+    const byAfterOnly = await executeStorageMutation({
+      op: 'reorder_custom_relative',
+      id: a.meta?.created?.id as string,
+      beforeId: null,
+      afterId: b.meta?.created?.id as string,
+    });
+    expect(byAfterOnly.preferences.customTools[1].id).toBe(a.meta?.created?.id);
+
+    const missingMoved = await executeStorageMutation({
+      op: 'reorder_custom_relative',
+      id: 'custom:nonexistent',
+      beforeId: null,
+      afterId: null,
+    });
+    expect(missingMoved.preferences.customTools).toHaveLength(2);
   });
 
   it('gracefully falls back to defaults when chrome.storage.sync throws', async () => {

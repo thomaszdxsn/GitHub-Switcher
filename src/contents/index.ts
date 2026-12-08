@@ -41,6 +41,8 @@ let currentContextKey = '';
 let currentTheme: ResolvedTheme = 'dark';
 
 let repoLifecycleBound = false;
+let navGeneration = 0;
+let lastObservedHref = '';
 let stopThemeObserver: (() => void) | null = null;
 let lateHydrationObserver: MutationObserver | null = null;
 let lateHydrationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -277,12 +279,18 @@ function cleanupRepoUi(): void {
 }
 
 async function syncPageContext(forceRemount = false): Promise<void> {
+  const myGen = ++navGeneration;
+  const targetHref = window.location.href;
+  lastObservedHref = targetHref;
+
   const { repoContext, fileContext } = resolveCurrentPageContexts();
 
   if (!repoContext) {
-    if (currentContextKey !== '' || trigger) {
+    if (currentContextKey !== '' || trigger || popover || repoLifecycleBound) {
       log('Non-repository route detected, cleaning up launcher and listeners');
       cleanupRepoUi();
+    } else {
+      cancelLateHydrationWait();
     }
     currentRepoContext = null;
     currentFileContext = null;
@@ -292,7 +300,7 @@ async function syncPageContext(forceRemount = false): Promise<void> {
 
   const hasDomMarker = hasGitHubRepoDomSignals(document, repoContext);
   if (!hasDomMarker) {
-    if (trigger) {
+    if (trigger || popover || repoLifecycleBound) {
       cleanupRepoUi();
     }
     currentRepoContext = null;
@@ -316,7 +324,10 @@ async function syncPageContext(forceRemount = false): Promise<void> {
     // If previously fell back to edge-capsule and native header is now present, upgrade smoothly
     if (trigger?.canUpgradeToHeader() && currentPreferences) {
       await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
-      if (popover?.isOpen()) {
+      if (myGen !== navGeneration || window.location.href !== targetHref) {
+        return;
+      }
+      if (popover?.isOpen() && trigger) {
         popover.setTriggerHost(trigger.getHostElement());
         const rect = trigger.getAnchorRect();
         if (rect) {
@@ -337,6 +348,9 @@ async function syncPageContext(forceRemount = false): Promise<void> {
 
   if (!currentPreferences) {
     const { preferences } = await loadPreferencesV2();
+    if (myGen !== navGeneration || window.location.href !== targetHref) {
+      return;
+    }
     currentPreferences = preferences;
   }
 
@@ -346,7 +360,10 @@ async function syncPageContext(forceRemount = false): Promise<void> {
     trigger.setTheme(currentTheme);
     if (trigger.canUpgradeToHeader()) {
       await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
-      if (popover?.isOpen()) {
+      if (myGen !== navGeneration || window.location.href !== targetHref) {
+        return;
+      }
+      if (popover?.isOpen() && trigger) {
         popover.setTriggerHost(trigger.getHostElement());
         const rect = trigger.getAnchorRect();
         if (rect) {
@@ -361,27 +378,34 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   // Fresh mount for new repository or placement change
   cleanupRepoUi();
 
-  trigger = new RepoTrigger();
-  popover = new LauncherPopover();
+  const nextTrigger = new RepoTrigger();
+  const nextPopover = new LauncherPopover();
+  trigger = nextTrigger;
+  popover = nextPopover;
 
-  trigger.onToggle(() => {
+  nextTrigger.onToggle(() => {
+    if (trigger !== nextTrigger) return;
     togglePopover();
   });
 
-  trigger.onRemount((newHost, nextPlacement) => {
-    popover?.setTriggerHost(newHost);
-    if (popover?.isOpen() && trigger) {
-      trigger.setExpanded(true);
-      const rect = trigger.getAnchorRect();
+  nextTrigger.onRemount((newHost, nextPlacement) => {
+    if (trigger !== nextTrigger) {
+      nextTrigger.unmount();
+      return;
+    }
+    nextPopover.setTriggerHost(newHost);
+    if (nextPopover.isOpen()) {
+      nextTrigger.setExpanded(true);
+      const rect = nextTrigger.getAnchorRect();
       if (rect && (rect.width > 0 || rect.height > 0 || /jsdom/i.test(navigator.userAgent))) {
-        popover.reposition(rect, nextPlacement);
+        nextPopover.reposition(rect, nextPlacement);
       } else {
         closePopover('programmatic');
       }
     }
   });
 
-  popover.setCallbacks({
+  nextPopover.setCallbacks({
     onClose: (reason) => closePopover(reason),
     onToggleNewTab: async (openInNewTab) => {
       try {
@@ -403,7 +427,24 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   });
 
   bindRepoLifecycle();
-  const activePlacement = await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
+  const activePlacement = await nextTrigger.mount(
+    currentPreferences.triggerPlacement,
+    currentTheme
+  );
+
+  // Abort cleanly if SPA navigation occurred while waiting for the header anchor (R3-P1-01)
+  if (myGen !== navGeneration || window.location.href !== targetHref) {
+    nextTrigger.unmount();
+    nextPopover.hide();
+    if (trigger === nextTrigger) {
+      cleanupRepoUi();
+      currentRepoContext = null;
+      currentFileContext = null;
+      currentContextKey = '';
+    }
+    return;
+  }
+
   log(`Launcher mounted (${activePlacement}) for ${repoContext.owner}/${repoContext.repo}`);
 }
 
@@ -425,12 +466,21 @@ function handleGlobalKeyDown(e: KeyboardEvent): void {
     if (isEditableKeyboardEvent(e)) {
       return;
     }
+    const { repoContext: liveRepo } = resolveCurrentPageContexts();
+    if (!liveRepo) {
+      cleanupRepoUi();
+      currentRepoContext = null;
+      currentFileContext = null;
+      currentContextKey = '';
+      return;
+    }
     if (currentRepoContext && trigger) {
       e.preventDefault();
       e.stopPropagation();
+      const gen = navGeneration;
       if (!trigger.isMounted()) {
         void trigger.recoverIfDetached().then(() => {
-          if (trigger?.isMounted()) {
+          if (gen === navGeneration && trigger?.isMounted()) {
             togglePopover();
           }
         });
@@ -509,6 +559,7 @@ function handleRuntimeMessage(
 }
 
 function cleanupAll(): void {
+  navGeneration += 1;
   cleanupRepoUi();
   if (urlPollTimer) {
     clearInterval(urlPollTimer);
@@ -519,34 +570,41 @@ function cleanupAll(): void {
 (async function main() {
   log(`GitHub Switcher v2 loaded@${COMMIT_HASH}`);
 
+  // Register navigation listeners and capture initial href SYNCHRONOUSLY before any await
+  // so early SPA transitions during initial header wait are never missed (R3-P1-01)
+  lastObservedHref = window.location.href;
+  const onNavigate = () => {
+    lastObservedHref = window.location.href;
+    void syncPageContext(false);
+  };
+  window.addEventListener('popstate', onNavigate);
+  document.addEventListener('turbo:load', onNavigate);
+  document.addEventListener('turbo:render', onNavigate);
+
+  urlPollTimer = setInterval(() => {
+    if (window.location.href !== lastObservedHref) {
+      lastObservedHref = window.location.href;
+      void syncPageContext(false);
+      return;
+    }
+    if (
+      currentRepoContext &&
+      trigger &&
+      resolveCurrentPageContexts().repoContext &&
+      (!trigger.isMounted() || trigger.canUpgradeToHeader())
+    ) {
+      void trigger.recoverIfDetached();
+    }
+  }, 250);
+
+  chrome.storage.onChanged.addListener(handleStorageChange);
+  chrome.runtime.onMessage.addListener(handleRuntimeMessage);
+  window.addEventListener('beforeunload', cleanupAll);
+
   try {
     const { preferences } = await loadPreferencesV2();
     currentPreferences = preferences;
-
     await syncPageContext(true);
-
-    const onNavigate = () => {
-      void syncPageContext(false);
-    };
-    window.addEventListener('popstate', onNavigate);
-    document.addEventListener('turbo:load', onNavigate);
-    document.addEventListener('turbo:render', onNavigate);
-
-    let lastHref = window.location.href;
-    urlPollTimer = setInterval(() => {
-      if (window.location.href !== lastHref) {
-        lastHref = window.location.href;
-        void syncPageContext(false);
-        return;
-      }
-      if (currentRepoContext && trigger && (!trigger.isMounted() || trigger.canUpgradeToHeader())) {
-        void trigger.recoverIfDetached();
-      }
-    }, 600);
-
-    chrome.storage.onChanged.addListener(handleStorageChange);
-    chrome.runtime.onMessage.addListener(handleRuntimeMessage);
-    window.addEventListener('beforeunload', cleanupAll);
   } catch (error) {
     warn('Failed to initialize GitHub Switcher:', error);
   }

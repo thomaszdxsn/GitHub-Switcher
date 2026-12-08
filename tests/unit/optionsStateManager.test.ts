@@ -148,9 +148,23 @@ describe('optionsStateManager (v2)', () => {
     expect(editedTool?.name).toBe('Gitpod Cloud');
     expect(editedTool?.enabled).toBe(false);
 
-    // Reorder custom tools
+    // Reorder custom tools (full + relative anchor)
     const reordered = await optionsStateManager.reorderCustomTools([second.id, first.id]);
     expect(reordered.customTools.map((t) => t.id)).toEqual([second.id, first.id]);
+
+    const relCustom = await optionsStateManager.reorderCustomRelative(first.id, {
+      beforeId: second.id,
+      afterId: null,
+      fallbackIndex: 0,
+    });
+    expect(relCustom.customTools.map((t) => t.id)).toEqual([first.id, second.id]);
+
+    const relBuiltin = await optionsStateManager.reorderBuiltinRelative('stackblitz', {
+      beforeId: 'github-dev',
+      afterId: null,
+      fallbackIndex: 0,
+    });
+    expect(relBuiltin.builtinOrder[0]).toBe('stackblitz');
 
     // Delete first tool
     const afterDelete = await optionsStateManager.deleteCustomTool(first.id);

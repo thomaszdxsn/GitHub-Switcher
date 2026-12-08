@@ -155,9 +155,8 @@ function resolveBuiltinTool(
 
   let unlockedSubtitle: string | null = null;
   if (isConditional && evalResult.available && fileContext) {
-    const fileName = getFileDisplayName(fileContext);
     if (tool.id === 'nbviewer') {
-      unlockedSubtitle = `Render ${fileName} cleanly`;
+      unlockedSubtitle = 'Render Jupyter notebook';
     } else if (tool.id === 'githistory') {
       unlockedSubtitle = 'Browse file commit evolution';
     }

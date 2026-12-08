@@ -236,8 +236,8 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
 
       const ipynbTools = resolveToolsForContext(prefs, repoCtx, ipynbCtx);
       expect(ipynbTools.find((t) => t.id === 'nbviewer')?.available).toBe(true);
-      expect(ipynbTools.find((t) => t.id === 'nbviewer')?.unlockedSubtitle).toContain(
-        'notebook.ipynb'
+      expect(ipynbTools.find((t) => t.id === 'nbviewer')?.unlockedSubtitle).toBe(
+        'Render Jupyter notebook'
       );
       expect(ipynbTools.find((t) => t.id === 'githistory')?.available).toBe(true);
       expect(ipynbTools.find((t) => t.id === 'custom:md-only')?.available).toBe(false);
@@ -1331,6 +1331,33 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         ?.click();
       await new Promise((r) => setTimeout(r, 20));
       expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Move fail');
+
+      vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Pin fail'));
+      optRoot
+        .querySelector<HTMLButtonElement>('[data-action="pin-tool"][data-tool-id="gitdiagram"]')
+        ?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Pin fail');
+
+      vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Delete fail'));
+      optRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-action="delete-custom"][data-custom-id="custom:file"]'
+        )
+        ?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Delete fail');
+
+      vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Toggle custom fail'));
+      const customCb = optRoot.querySelector<HTMLInputElement>(
+        '[data-action="toggle-custom"][data-custom-id="custom:file"]'
+      );
+      if (customCb) {
+        customCb.checked = false;
+        customCb.dispatchEvent(new Event('change'));
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Toggle custom fail');
 
       // Non-repo dark mode in Popup with 0 custom tools
       mountPopupView(

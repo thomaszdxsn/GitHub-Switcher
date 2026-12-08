@@ -17,9 +17,9 @@ import {
   loadPreferencesForOptions,
   moveBuiltinTool,
   moveCustomTool,
-  reorderCustomTools,
+  reorderBuiltinRelative,
+  reorderCustomRelative,
   resetBuiltinDefaults,
-  saveBuiltinToolOrder,
   toggleBuiltinToolEnabled,
   toggleCustomToolEnabled,
   toggleToolPinned,
@@ -27,6 +27,7 @@ import {
   updateGeneralPreferences,
 } from '@/lib/optionsStateManager';
 import {
+  createCustomToolId,
   estimatePreferencesBytes,
   MAX_CUSTOM_TOOLS,
   MAX_PINNED_TOOLS,
@@ -55,6 +56,7 @@ type ActivationMode = 'all' | 'file' | 'extensions';
 interface CustomFormState {
   open: boolean;
   editingId: string | null;
+  draftId: string | null;
   name: string;
   subtitle: string;
   urlTemplate: string;
@@ -96,6 +98,7 @@ export class OptionsController {
   private formState: CustomFormState = {
     open: false,
     editingId: null,
+    draftId: null,
     name: '',
     subtitle: '',
     urlTemplate: '',
@@ -127,6 +130,9 @@ export class OptionsController {
 
     if (options?.openCustomForm || this.preferences.customTools.length === 0) {
       this.formState.open = true;
+      if (!this.formState.editingId && !this.formState.draftId) {
+        this.formState.draftId = createCustomToolId();
+      }
     }
 
     this.render();
@@ -852,8 +858,9 @@ export class OptionsController {
       btn.addEventListener('click', async () => {
         const toolId = btn.dataset.toolId;
         if (!toolId) return;
+        const currentlyPinned = this.preferences?.pinnedToolIds.includes(toolId) ?? false;
         try {
-          const result = await toggleToolPinned(toolId);
+          const result = await toggleToolPinned(toolId, !currentlyPinned);
           this.preferences = result.preferences;
           if (result.limitReached) {
             this.showToast(
@@ -896,6 +903,7 @@ export class OptionsController {
         this.formState = {
           open: true,
           editingId: null,
+          draftId: createCustomToolId(),
           name: '',
           subtitle: '',
           urlTemplate: '',
@@ -970,6 +978,7 @@ export class OptionsController {
     this.formState = {
       open: true,
       editingId: tool.id,
+      draftId: null,
       name: tool.name,
       subtitle: tool.subtitle || '',
       urlTemplate: tool.urlTemplate,
@@ -1043,12 +1052,17 @@ export class OptionsController {
     cancelBtn?.addEventListener('click', () => {
       this.formState.open = false;
       this.formState.editingId = null;
+      this.formState.draftId = null;
       this.render();
     });
 
     saveBtn?.addEventListener('click', async () => {
       const mode = this.formState.activationMode;
+      if (!this.formState.editingId && !this.formState.draftId) {
+        this.formState.draftId = createCustomToolId();
+      }
       const payload = {
+        id: this.formState.editingId ? undefined : (this.formState.draftId ?? undefined),
         name: this.formState.name,
         subtitle: this.formState.subtitle,
         urlTemplate: this.formState.urlTemplate,
@@ -1071,6 +1085,7 @@ export class OptionsController {
         this.formState = {
           open: false,
           editingId: null,
+          draftId: null,
           name: '',
           subtitle: '',
           urlTemplate: '',
@@ -1093,26 +1108,35 @@ export class OptionsController {
         animation: 150,
         ghostClass: 'sortable-ghost',
         chosenClass: 'sortable-chosen',
-        onEnd: async () => {
-          const order: BuiltinToolId[] = [];
-          builtinList
-            .querySelectorAll<HTMLElement>('.gs-tool-row[data-builtin-id]')
-            .forEach((el) => {
-              const id = el.dataset.builtinId as BuiltinToolId | undefined;
-              if (id) order.push(id);
+        onEnd: async (evt) => {
+          const rows = Array.from(
+            builtinList.querySelectorAll<HTMLElement>('.gs-tool-row[data-builtin-id]')
+          );
+          const movedId = evt.item.dataset.builtinId as BuiltinToolId | undefined;
+          const idx = movedId ? rows.findIndex((el) => el.dataset.builtinId === movedId) : -1;
+          if (!movedId || idx === -1) return;
+
+          const afterId = (
+            idx > 0 ? rows[idx - 1].dataset.builtinId : null
+          ) as BuiltinToolId | null;
+          const beforeId = (
+            idx < rows.length - 1 ? rows[idx + 1].dataset.builtinId : null
+          ) as BuiltinToolId | null;
+
+          try {
+            this.preferences = await reorderBuiltinRelative(movedId, {
+              beforeId,
+              afterId,
+              fallbackIndex: evt.newIndex ?? idx,
             });
-          if (order.length === 9) {
-            try {
-              this.preferences = await saveBuiltinToolOrder(order);
-              this.render();
-              this.showToast('Built-in tool order saved.');
-            } catch (err) {
-              await this.reloadCommittedPreferencesOnError();
-              this.showToast(
-                err instanceof Error ? err.message : 'Failed to save tool order.',
-                'error'
-              );
-            }
+            this.render();
+            this.showToast('Built-in tool order saved.');
+          } catch (err) {
+            await this.reloadCommittedPreferencesOnError();
+            this.showToast(
+              err instanceof Error ? err.message : 'Failed to save tool order.',
+              'error'
+            );
           }
         },
       });
@@ -1125,24 +1149,31 @@ export class OptionsController {
         animation: 150,
         ghostClass: 'sortable-ghost',
         chosenClass: 'sortable-chosen',
-        onEnd: async () => {
-          const ids: string[] = [];
-          customList.querySelectorAll<HTMLElement>('.gs-tool-row[data-custom-id]').forEach((el) => {
-            const id = el.dataset.customId;
-            if (id) ids.push(id);
-          });
-          if (ids.length > 0) {
-            try {
-              this.preferences = await reorderCustomTools(ids);
-              this.render();
-              this.showToast('Custom tool order saved.');
-            } catch (err) {
-              await this.reloadCommittedPreferencesOnError();
-              this.showToast(
-                err instanceof Error ? err.message : 'Failed to save custom tool order.',
-                'error'
-              );
-            }
+        onEnd: async (evt) => {
+          const rows = Array.from(
+            customList.querySelectorAll<HTMLElement>('.gs-tool-row[data-custom-id]')
+          );
+          const movedId = evt.item.dataset.customId;
+          const idx = movedId ? rows.findIndex((el) => el.dataset.customId === movedId) : -1;
+          if (!movedId || idx === -1) return;
+
+          const afterId = idx > 0 ? (rows[idx - 1].dataset.customId ?? null) : null;
+          const beforeId = idx < rows.length - 1 ? (rows[idx + 1].dataset.customId ?? null) : null;
+
+          try {
+            this.preferences = await reorderCustomRelative(movedId, {
+              beforeId,
+              afterId,
+              fallbackIndex: evt.newIndex ?? idx,
+            });
+            this.render();
+            this.showToast('Custom tool order saved.');
+          } catch (err) {
+            await this.reloadCommittedPreferencesOnError();
+            this.showToast(
+              err instanceof Error ? err.message : 'Failed to save custom tool order.',
+              'error'
+            );
           }
         },
       });
