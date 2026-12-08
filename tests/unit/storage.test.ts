@@ -973,6 +973,173 @@ describe('storage v2, serialized write queue, and lossless v1->v2 migration', ()
     ).rejects.toThrow(/Connection interrupted before save could be confirmed/);
   });
 
+  it('rejects keyboard moves with conflict when targetNeighborId moved concurrently or is missing (R5-P2-01)', async () => {
+    const mock = createMockSyncStorage(
+      {
+        ...DEFAULT_PREFERENCES_V2,
+        builtinOrder: [
+          'deepwiki',
+          'github-dev',
+          'codewiki',
+          'codesandbox',
+          'stackblitz',
+          'nbviewer',
+          'gitdiagram',
+          'gitingest',
+          'githistory',
+        ],
+        customTools: [
+          { id: 'custom:a', name: 'A', urlTemplate: 'https://a.dev/{owner}/{repo}', enabled: true },
+          { id: 'custom:b', name: 'B', urlTemplate: 'https://b.dev/{owner}/{repo}', enabled: true },
+          { id: 'custom:c', name: 'C', urlTemplate: 'https://c.dev/{owner}/{repo}', enabled: true },
+        ],
+      },
+      { wireBackground: true }
+    );
+
+    // 1. Simulate local.set throwing on the first move (sync commits github-dev 1 -> 2, no local receipt)
+    mock.localSet.mockRejectedValueOnce(new Error('local quota/disk glitch'));
+    const firstMove = await runSerializedStorageMutationLocally(
+      {
+        op: 'move_builtin_tool',
+        toolId: 'github-dev',
+        direction: 'down',
+        targetNeighborId: 'codewiki',
+      },
+      'm-gap-replay-1'
+    );
+    expect(firstMove.preferences.builtinOrder.slice(0, 4)).toEqual([
+      'deepwiki',
+      'codewiki',
+      'github-dev',
+      'codesandbox',
+    ]);
+
+    // 2. Concurrent request moves codewiki to index 0 -> github-dev stays at index 2, codesandbox at 3
+    await runSerializedStorageMutationLocally({
+      op: 'move_builtin_tool',
+      toolId: 'codewiki',
+      direction: 'up',
+      targetNeighborId: 'deepwiki',
+    });
+    expect((await loadPreferencesV2()).preferences.builtinOrder.slice(0, 4)).toEqual([
+      'codewiki',
+      'deepwiki',
+      'github-dev',
+      'codesandbox',
+    ]);
+
+    // 3. Simulate full SW restart (clear in-memory cache) and replay exact same mutationId + payload
+    clearBackgroundMutationCacheForTests();
+    const setCallsBeforeReplay = mock.set.mock.calls.length;
+    const rawResp = await new Promise<Record<string, unknown>>((resolve) => {
+      handleBackgroundMessage(
+        {
+          type: 'GS_STORAGE_MUTATE',
+          mutationId: 'm-gap-replay-1',
+          mutation: {
+            op: 'move_builtin_tool',
+            toolId: 'github-dev',
+            direction: 'down',
+            targetNeighborId: 'codewiki',
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+        (resp) => resolve(resp as Record<string, unknown>)
+      );
+    });
+    expect(rawResp.ok).toBe(false);
+    expect(rawResp.conflict).toBe(true);
+    // MUST NOT cross codesandbox (2 -> 3) and MUST NOT write chrome.storage.sync!
+    expect(mock.set.mock.calls.length).toBe(setCallsBeforeReplay);
+    expect((await loadPreferencesV2()).preferences.builtinOrder.slice(0, 4)).toEqual([
+      'codewiki',
+      'deepwiki',
+      'github-dev',
+      'codesandbox',
+    ]);
+
+    // 4. Via executeStorageMutation (Options client path): conflict surfaces cleanly with latest order
+    const clientConflict = await executeStorageMutation({
+      op: 'move_builtin_tool',
+      toolId: 'github-dev',
+      direction: 'down',
+      targetNeighborId: 'codewiki',
+    });
+    expect(clientConflict.meta?.conflict).toBe(true);
+    expect(clientConflict.preferences.builtinOrder.indexOf('github-dev')).toBe(2);
+
+    // 5. Missing moved tool / moved custom neighbor also returns conflict without mutating
+    const customConflict = await executeStorageMutation({
+      op: 'move_custom_tool',
+      id: 'custom:a',
+      direction: 'down',
+      targetNeighborId: 'custom:c',
+    });
+    expect(customConflict.meta?.conflict).toBe(true);
+    expect(customConflict.preferences.customTools.map((t) => t.id)).toEqual([
+      'custom:a',
+      'custom:b',
+      'custom:c',
+    ]);
+
+    const missingCustomConflict = await executeStorageMutation({
+      op: 'move_custom_tool',
+      id: 'custom:deleted',
+      direction: 'down',
+      targetNeighborId: 'custom:b',
+    });
+    expect(missingCustomConflict.meta?.conflict).toBe(true);
+
+    const missingBuiltinConflict = await executeStorageMutation({
+      op: 'move_builtin_tool',
+      toolId: 'nonexistent' as never,
+      direction: 'down',
+      targetNeighborId: 'deepwiki',
+    });
+    expect(missingBuiltinConflict.meta?.conflict).toBe(true);
+
+    // 6. Ambiguous "message port closed" reconciles from local receipt BEFORE retrying
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn(
+        (
+          msg: {
+            mutationId: string;
+            mutation: Parameters<typeof runSerializedStorageMutationLocally>[0];
+          },
+          cb: (resp: unknown) => void
+        ) => {
+          void runSerializedStorageMutationLocally(msg.mutation, msg.mutationId).then(() => {
+            Object.defineProperty(chrome.runtime, 'lastError', {
+              value: { message: 'The message port closed before a response was received.' },
+              configurable: true,
+            });
+            cb(undefined);
+            Object.defineProperty(chrome.runtime, 'lastError', {
+              value: undefined,
+              configurable: true,
+            });
+          });
+        }
+      ),
+      configurable: true,
+    });
+    const portClosedReconciled = await executeStorageMutation({
+      op: 'move_custom_tool',
+      id: 'custom:a',
+      direction: 'down',
+      targetNeighborId: 'custom:b',
+    });
+    expect(portClosedReconciled.meta?.reconciledFromStorage).toBe(true);
+    expect(portClosedReconciled.preferences.customTools.map((t) => t.id)).toEqual([
+      'custom:b',
+      'custom:a',
+      'custom:c',
+    ]);
+    // Must have reconciled on first attempt without sending a second message!
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('gracefully falls back to defaults when chrome.storage.sync throws', async () => {
     Object.defineProperty(globalThis, 'chrome', {
       value: {

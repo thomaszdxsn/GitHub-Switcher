@@ -124,6 +124,7 @@ export interface StorageMutationMeta {
   pinned?: boolean;
   limitReached?: boolean;
   reconciledFromStorage?: boolean;
+  conflict?: boolean;
 }
 
 export interface StorageMutationResult {
@@ -685,26 +686,41 @@ export function applyStorageMutation(
     case 'move_builtin_tool': {
       const order = [...current.builtinOrder];
       const idx = order.indexOf(mutation.toolId);
+      const delta = mutation.direction === 'up' ? -1 : 1;
+      const targetIdx = idx + delta;
+
       if (idx === -1) {
         next = current;
+        if (mutation.targetNeighborId) {
+          meta = { conflict: true };
+        }
         break;
       }
+
       if (mutation.targetNeighborId) {
         const neighborIdx = order.indexOf(mutation.targetNeighborId);
-        if (
-          neighborIdx !== -1 &&
-          ((mutation.direction === 'down' && idx === neighborIdx + 1) ||
-            (mutation.direction === 'up' && idx === neighborIdx - 1))
-        ) {
+        // Already swapped directly past targetNeighborId -> clean idempotent no-op
+        if (neighborIdx !== -1 && idx === neighborIdx + delta) {
           next = current;
           break;
         }
-      }
-      const targetIdx = mutation.direction === 'up' ? idx - 1 : idx + 1;
-      if (targetIdx < 0 || targetIdx >= order.length) {
+        // Strict optimistic precondition: targetNeighborId MUST sit at idx + delta.
+        // Never blindly fall back to crossing an unrelated tool (R5-P2-01).
+        if (
+          targetIdx < 0 ||
+          targetIdx >= order.length ||
+          neighborIdx === -1 ||
+          neighborIdx !== targetIdx
+        ) {
+          next = current;
+          meta = { conflict: true };
+          break;
+        }
+      } else if (targetIdx < 0 || targetIdx >= order.length) {
         next = current;
         break;
       }
+
       const [moved] = order.splice(idx, 1);
       order.splice(targetIdx, 0, moved);
       next = { ...current, builtinOrder: order };
@@ -943,26 +959,41 @@ export function applyStorageMutation(
     case 'move_custom_tool': {
       const list = [...current.customTools];
       const idx = list.findIndex((t) => t.id === mutation.id);
+      const delta = mutation.direction === 'up' ? -1 : 1;
+      const targetIdx = idx + delta;
+
       if (idx === -1) {
         next = current;
+        if (mutation.targetNeighborId) {
+          meta = { conflict: true };
+        }
         break;
       }
+
       if (mutation.targetNeighborId) {
         const neighborIdx = list.findIndex((t) => t.id === mutation.targetNeighborId);
-        if (
-          neighborIdx !== -1 &&
-          ((mutation.direction === 'down' && idx === neighborIdx + 1) ||
-            (mutation.direction === 'up' && idx === neighborIdx - 1))
-        ) {
+        // Already swapped directly past targetNeighborId -> clean idempotent no-op
+        if (neighborIdx !== -1 && idx === neighborIdx + delta) {
           next = current;
           break;
         }
-      }
-      const targetIdx = mutation.direction === 'up' ? idx - 1 : idx + 1;
-      if (targetIdx < 0 || targetIdx >= list.length) {
+        // Strict optimistic precondition: targetNeighborId MUST sit at idx + delta.
+        // Never blindly fall back to crossing an unrelated tool (R5-P2-01).
+        if (
+          targetIdx < 0 ||
+          targetIdx >= list.length ||
+          neighborIdx === -1 ||
+          neighborIdx !== targetIdx
+        ) {
+          next = current;
+          meta = { conflict: true };
+          break;
+        }
+      } else if (targetIdx < 0 || targetIdx >= list.length) {
         next = current;
         break;
       }
+
       const [moved] = list.splice(idx, 1);
       list.splice(targetIdx, 0, moved);
       next = {
@@ -1088,7 +1119,7 @@ export function runSerializedStorageMutationLocally(
     const { next, patchToWrite, meta } = applyStorageMutation(current, mutation, needsFullSnapshot);
 
     if (Object.keys(patchToWrite).length === 0) {
-      if (mutationId) {
+      if (mutationId && !meta?.conflict) {
         await recordPersistedMutationReceipt(mutationId, meta);
       }
       return { preferences: next, meta };
@@ -1130,6 +1161,7 @@ function generateMutationId(): string {
 
 interface BackgroundMutateResponse {
   ok: boolean;
+  conflict?: boolean;
   preferences?: UserPreferencesV2;
   meta?: StorageMutationMeta;
   error?: string;
@@ -1309,6 +1341,13 @@ async function reconcileLostAck(
   }
 }
 
+function hasStrictPrecondition(mutation: StorageMutation): boolean {
+  return (
+    (mutation.op === 'move_builtin_tool' || mutation.op === 'move_custom_tool') &&
+    Boolean(mutation.targetNeighborId)
+  );
+}
+
 /**
  * Executes a storage mutation through the single Background Service Worker mutex.
  * Fail-closed in extension runtime: NEVER falls back to direct per-tab chrome.storage.sync.set
@@ -1336,10 +1375,24 @@ export async function executeStorageMutation(
     const mutationId = generateMutationId();
     let attempt = await sendMutationOnce(mutationId, preparedMutation);
 
-    // Single idempotent retry with the exact same mutationId for SW cold wake
+    // Single bounded retry on SW cold-wake errors. For ambiguous port-close errors,
+    // reconcile first and only auto-retry if idempotent or carrying a strict precondition.
     if (!attempt.response && isRetryableWakeError(attempt.transportError)) {
-      await new Promise((resolve) => setTimeout(resolve, 120));
-      attempt = await sendMutationOnce(mutationId, preparedMutation);
+      const isPortClosed = /message port closed/i.test(attempt.transportError || '');
+      if (isPortClosed) {
+        const earlyReconciled = await reconcileLostAck(preparedMutation, mutationId);
+        if (earlyReconciled) {
+          return earlyReconciled;
+        }
+      }
+      if (
+        !isPortClosed ||
+        isSafeBlindRetryMutation(preparedMutation) ||
+        hasStrictPrecondition(preparedMutation)
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        attempt = await sendMutationOnce(mutationId, preparedMutation);
+      }
     }
 
     if (!attempt.response) {
@@ -1358,6 +1411,13 @@ export async function executeStorageMutation(
       throw new Error(
         'Connection interrupted before save could be confirmed. Refreshed with the latest saved state from storage.'
       );
+    }
+
+    if (attempt.response.conflict && attempt.response.preferences) {
+      return {
+        preferences: attempt.response.preferences,
+        meta: { ...(attempt.response.meta ?? {}), conflict: true },
+      };
     }
 
     if (!attempt.response.ok || !attempt.response.preferences) {

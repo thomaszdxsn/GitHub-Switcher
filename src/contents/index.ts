@@ -132,8 +132,9 @@ function buildPopoverData() {
   };
 }
 
-function closePopover(reason: PopoverCloseReason): void {
+function closePopover(reason: PopoverCloseReason, expectedPopover?: LauncherPopover): void {
   if (!popover || !trigger) return;
+  if (expectedPopover && popover !== expectedPopover) return;
   if (popover.isOpen()) {
     popover.hide();
     trigger.setExpanded(false);
@@ -481,7 +482,27 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   });
 
   nextPopover.setCallbacks({
-    onClose: (reason) => closePopover(reason),
+    onClose: (reason) => {
+      // Stale popover instance must NEVER close a newer repository's popover (R5-P1-01)
+      if (popover !== nextPopover || trigger !== nextTrigger) {
+        nextPopover.hide();
+        return;
+      }
+      closePopover(reason, nextPopover);
+    },
+    isContextActive: (capturedHref) => {
+      if (popover !== nextPopover || trigger !== nextTrigger) {
+        return false;
+      }
+      if (window.location.href !== capturedHref) {
+        return false;
+      }
+      const live = resolveCurrentPageContexts();
+      return (
+        Boolean(live.repoContext) &&
+        buildContextKey(live.repoContext, live.fileContext) === currentContextKey
+      );
+    },
     onToggleNewTab: async (openInNewTab) => {
       const gen = navGeneration;
       const href = window.location.href;
@@ -509,7 +530,10 @@ async function syncPageContext(forceRemount = false): Promise<void> {
         }
       }
     },
-    onOpenOptions: () => requestOpenOptionsPage(),
+    onOpenOptions: () => {
+      if (popover !== nextPopover || trigger !== nextTrigger) return;
+      requestOpenOptionsPage();
+    },
     onCustomToolAdded: async () => {
       const gen = navGeneration;
       const href = window.location.href;

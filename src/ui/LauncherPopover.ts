@@ -41,6 +41,8 @@ export interface PopoverCallbacks {
   onToggleNewTab: (openInNewTab: boolean) => void;
   onOpenOptions: () => void;
   onCustomToolAdded: () => void;
+  /** Optional host lifecycle check (returns false if route/navGeneration/instance changed) */
+  isContextActive?: (capturedHref: string) => boolean;
 }
 
 const POPOVER_MAX_WIDTH = 336;
@@ -897,6 +899,8 @@ export class LauncherPopover {
   private quickAddDraftId: string | null = null;
   private outsideListenerBound = false;
   private triggerHostRef: HTMLElement | null = null;
+  private openSessionId = 0;
+  private activeOpenSessionId: number | null = null;
 
   public setCallbacks(callbacks: PopoverCallbacks): void {
     this.callbacks = callbacks;
@@ -921,6 +925,8 @@ export class LauncherPopover {
     triggerHost: HTMLElement | null,
     options?: { focusInitial?: boolean }
   ): void {
+    const sessionId = ++this.openSessionId;
+    this.activeOpenSessionId = sessionId;
     this.currentData = data;
     this.lastSignature = computeDataSignature(data);
     this.viewMode = 'list';
@@ -999,15 +1005,32 @@ export class LauncherPopover {
   }
 
   public hide(): void {
+    this.openSessionId += 1;
+    this.activeOpenSessionId = null;
     this.unbindGlobalListeners();
     if (this.host?.parentNode) {
       this.host.parentNode.removeChild(this.host);
     }
     this.host = null;
     this.shadow = null;
+    this.currentData = null;
     this.viewMode = 'list';
     this.inlineNotice = null;
+    this.quickAddDraftId = null;
     this.lastSignature = '';
+  }
+
+  private isSessionStillActive(capturedSessionId: number, capturedHref: string): boolean {
+    if (this.activeOpenSessionId !== capturedSessionId || !this.isOpen() || !this.currentData) {
+      return false;
+    }
+    if (typeof window !== 'undefined' && window.location.href !== capturedHref) {
+      return false;
+    }
+    if (this.callbacks?.isContextActive && !this.callbacks.isContextActive(capturedHref)) {
+      return false;
+    }
+    return true;
   }
 
   private focusFirstInteractive(): void {
@@ -1428,6 +1451,11 @@ export class LauncherPopover {
 
     saveBtn?.addEventListener('click', async () => {
       if (!nameInput || !templateInput || !previewBox || !this.currentData) return;
+      const capturedSessionId = this.activeOpenSessionId;
+      if (capturedSessionId === null) return;
+      const capturedHref = typeof window !== 'undefined' ? window.location.href : '';
+      const capturedData = this.currentData;
+
       const name = nameInput.value.trim();
       const rawTemplate = templateInput.value;
       const validation = validateCustomUrlTemplate(rawTemplate);
@@ -1440,27 +1468,35 @@ export class LauncherPopover {
       if (!this.quickAddDraftId) {
         this.quickAddDraftId = createCustomToolId();
       }
+      const draftId = this.quickAddDraftId;
       saveBtn.disabled = true;
       try {
         await addCustomTool({
-          id: this.quickAddDraftId,
+          id: draftId,
           name,
           urlTemplate: rawTemplate,
           requiresFilePath: validation.usesFilePlaceholders,
           enabled: true,
         });
+
+        // Storage write succeeded. Before ANY post-save UI mutation, navigation, or close,
+        // verify this exact open session, popover instance, and route are still active (R5-P1-01).
+        if (!this.isSessionStillActive(capturedSessionId, capturedHref)) {
+          return;
+        }
+
         this.quickAddDraftId = null;
 
-        const canLaunchNow =
-          !validation.usesFilePlaceholders || Boolean(this.currentData.fileContext);
+        const activeData = this.currentData || capturedData;
+        const canLaunchNow = !validation.usesFilePlaceholders || Boolean(activeData.fileContext);
 
         this.callbacks?.onCustomToolAdded();
 
         if (canLaunchNow) {
-          const ctx = this.currentData.fileContext || this.currentData.repoContext;
+          const ctx = activeData.fileContext || activeData.repoContext;
           const launchUrl = generateSafeToolUrl({ urlTemplate }, ctx);
           if (launchUrl) {
-            if (this.currentData.openInNewTab) {
+            if (activeData.openInNewTab) {
               window.open(launchUrl, '_blank', 'noopener,noreferrer');
             } else {
               window.location.href = launchUrl;
@@ -1474,6 +1510,9 @@ export class LauncherPopover {
           this.shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.focus();
         }
       } catch (err) {
+        if (!this.isSessionStillActive(capturedSessionId, capturedHref)) {
+          return;
+        }
         previewBox.className = 'gs-preview-box gs-preview-box--error';
         previewBox.textContent = err instanceof Error ? err.message : 'Failed to save custom tool.';
         saveBtn.disabled = false;

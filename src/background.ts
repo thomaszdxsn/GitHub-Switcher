@@ -37,10 +37,16 @@ function executeIdempotentMutation(
         recentMutations.delete(oldestKey);
       }
     }
-    // Remove rejected entries so user can explicitly retry later if needed
-    void promise.catch(() => {
-      recentMutations.delete(mutationId);
-    });
+    // Remove rejected or precondition-conflicted entries from in-memory cache
+    void promise
+      .then((res) => {
+        if (res.meta?.conflict) {
+          recentMutations.delete(mutationId);
+        }
+      })
+      .catch(() => {
+        recentMutations.delete(mutationId);
+      });
   }
 
   return promise;
@@ -81,6 +87,17 @@ export function handleBackgroundMessage(
   if (msg.type === 'GS_STORAGE_MUTATE' && msg.mutation) {
     executeIdempotentMutation(msg.mutation, msg.mutationId)
       .then((result) => {
+        if (result.meta?.conflict) {
+          sendResponse({
+            ok: false,
+            conflict: true,
+            error:
+              'Tool order was changed in another window. Refreshed with the latest saved order.',
+            preferences: result.preferences,
+            meta: result.meta,
+          });
+          return;
+        }
         sendResponse({
           ok: true,
           preferences: result.preferences,

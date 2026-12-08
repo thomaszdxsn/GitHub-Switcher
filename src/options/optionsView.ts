@@ -787,13 +787,20 @@ export class OptionsController {
             : undefined;
 
         try {
-          const { preferences, reconciled } = await moveBuiltinTool(
+          const { preferences, reconciled, conflict } = await moveBuiltinTool(
             id,
             direction,
             targetNeighborId
           );
           this.preferences = preferences;
           this.render();
+          if (conflict) {
+            this.showToast(
+              'Tool order was updated elsewhere — refreshed with the latest saved order.',
+              'warning'
+            );
+            return;
+          }
           const newIdx = this.preferences.builtinOrder.indexOf(id);
           const preferredDir =
             (direction === 'up' && newIdx === 0) ||
@@ -838,9 +845,20 @@ export class OptionsController {
             : undefined;
 
         try {
-          const { preferences, reconciled } = await moveCustomTool(id, direction, targetNeighborId);
+          const { preferences, reconciled, conflict } = await moveCustomTool(
+            id,
+            direction,
+            targetNeighborId
+          );
           this.preferences = preferences;
           this.render();
+          if (conflict) {
+            this.showToast(
+              'Custom tool order was updated elsewhere — refreshed with the latest saved order.',
+              'warning'
+            );
+            return;
+          }
           const newIdx = this.preferences.customTools.findIndex((t) => t.id === id);
           const preferredDir =
             (direction === 'up' && newIdx === 0) ||

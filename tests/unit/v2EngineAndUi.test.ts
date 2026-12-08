@@ -584,6 +584,72 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         expect(onCustomToolAdded).toHaveBeenCalledTimes(1);
       }
 
+      // R5-P1-01: Quick-Add async completion after hide()/route change must NOT launch or call onClose
+      popover.hide();
+      const staleOnClose = vi.fn();
+      const staleOnAdded = vi.fn();
+      let routeStillActive = true;
+      const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+      openSpy.mockClear();
+      const stalePop = new LauncherPopover();
+      stalePop.setCallbacks({
+        onClose: staleOnClose,
+        onToggleNewTab: vi.fn(),
+        onOpenOptions: vi.fn(),
+        onCustomToolAdded: staleOnAdded,
+        isContextActive: () => routeStillActive,
+      });
+      stalePop.show(
+        {
+          repoContext: repoCtx,
+          fileContext: null,
+          branchOrRef: 'canary',
+          theme: 'dark',
+          openInNewTab: true,
+          tools: resolveToolsForContext(prefsWithCustom, repoCtx, null),
+        },
+        makeRect(60, 1100),
+        'header-pill',
+        null
+      );
+      stalePop
+        .getShadowRoot()
+        ?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')
+        ?.click();
+      const staleShadow = stalePop.getShadowRoot();
+      const staleName = staleShadow?.querySelector<HTMLInputElement>('#gs-qa-name');
+      const staleTpl = staleShadow?.querySelector<HTMLInputElement>('#gs-qa-template');
+      const staleSave = staleShadow?.querySelector<HTMLButtonElement>('#gs-qa-save');
+      if (staleName && staleTpl && staleSave) {
+        staleName.value = 'LateTool';
+        staleTpl.value = 'https://late.example.com/{owner}/{repo}';
+        staleTpl.dispatchEvent(new Event('input'));
+        staleSave.click();
+        // Immediately simulate SPA navigation + hiding old popover before addCustomTool resolves
+        routeStillActive = false;
+        stalePop.hide();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(openSpy).not.toHaveBeenCalled();
+        expect(staleOnClose).not.toHaveBeenCalled();
+        expect(staleOnAdded).not.toHaveBeenCalled();
+      }
+      openSpy.mockRestore();
+
+      // Re-open original popover for Escape test below
+      popover.show(
+        {
+          repoContext: repoCtx,
+          fileContext: null,
+          branchOrRef: 'canary',
+          theme: 'dark',
+          openInNewTab: true,
+          tools: resolveToolsForContext(prefsWithCustom, repoCtx, null),
+        },
+        makeRect(60, 1100),
+        'header-pill',
+        null
+      );
+
       // Escape key closes popover with 'keyboard' reason (restores trigger focus)
       await new Promise((r) => setTimeout(r, 10));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
