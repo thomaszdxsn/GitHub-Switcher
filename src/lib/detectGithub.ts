@@ -59,7 +59,34 @@ const RESERVED_NAMESPACES = new Set([
   'account',
   'contact',
   'support',
+
+  // 2025–2026 GitHub product paths (≥2 segments)
+  'education',
+  'skills',
+  'advisories',
+  'mcp',
+  'solutions',
+  'resources',
+  'community',
+  'open-source',
+  'docs',
+  'git-guides',
+  'customer-success',
+  'why-github',
+  'mobile',
+  'sitemap',
+  'github-copilot',
 ]);
+
+function isValidGitHubIdentity(owner: string, repo: string): boolean {
+  return (
+    Boolean(owner) &&
+    Boolean(repo) &&
+    owner.length <= 39 &&
+    repo.length <= 100 &&
+    !RESERVED_NAMESPACES.has(owner.toLowerCase())
+  );
+}
 
 /**
  * Detects if the current page is a GitHub page
@@ -105,25 +132,34 @@ export function isGitHubPage(): GitHubDetectionResult {
  * // null (not a repo URL)
  */
 export function parseGitHubUrl(url: string = window.location.href): RepositoryContext | null {
-  // Pattern matches: https://github.com/{owner}/{repo}(/...)?
-  const pattern = /^https?:\/\/(www\.)?github\.com\/([^/]+)\/([^/]+)(\/.*)?$/;
-  const match = url.match(pattern);
-
-  if (!match) {
+  let urlObj: URL;
+  try {
+    urlObj = new URL(url);
+  } catch {
     return null;
   }
 
-  const owner = match[2];
-  const repo = match[3];
-
-  // Validate owner and repo (basic checks)
-  if (!owner || !repo || owner.length > 39 || repo.length > 100) {
+  if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
     return null;
   }
 
-  // Check if owner is a reserved GitHub namespace (not a real user/org)
-  // 检查 owner 是否是保留的 GitHub 命名空间（非真实用户/组织）
-  if (RESERVED_NAMESPACES.has(owner.toLowerCase())) {
+  const hostname = urlObj.hostname.toLowerCase();
+  if (hostname !== 'github.com' && hostname !== 'www.github.com') {
+    return null;
+  }
+
+  // Drop trailing slashes; keep empty middle segments so `//` is rejected
+  const pathname = urlObj.pathname.replace(/\/+$/, '');
+  const parts = pathname.split('/');
+  // pathname `/owner/repo` → ['', 'owner', 'repo']
+  if (parts.length < 3) {
+    return null;
+  }
+
+  const owner = parts[1];
+  const repo = parts[2];
+
+  if (!isValidGitHubIdentity(owner, repo)) {
     return null;
   }
 
@@ -168,6 +204,9 @@ export function parseGitHubFileUrl(url: string = window.location.href): FileCont
   const ref = match[4];
   let filePath = match[5];
 
+  if (!isValidGitHubIdentity(owner, repo)) {
+    return null;
+  }
   // 提取查询参数和哈希片段 Extract query and hash
   const urlObj = new URL(url);
   const query = urlObj.search || null;
