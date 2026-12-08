@@ -1,194 +1,310 @@
-import type { ToolEntry } from './config';
-import type { FileContext, RepositoryContext, ToolState } from './types';
-import { generateToolUrl } from './urlGenerator';
+import { type BuiltinToolEntry, TOOL_BY_ID } from './config';
+import type {
+  CustomToolEntry,
+  FileContext,
+  RepositoryContext,
+  ResolvedToolItem,
+  UserPreferencesV2,
+} from './types';
+import { generateSafeToolUrl } from './urlGenerator';
 
 /**
- * 工具状态管理器：计算工具在不同页面上下文中的启用/禁用状态
- * Tool State Manager: Computes enabled/disabled state of tools based on page context
- *
- * 核心功能 Core Features:
- * - 支持文件上下文（FileContext）和仓库上下文（RepositoryContext）
- * - 根据 enableCondition 规则判断工具可用性
- * - LRU 缓存优化重复计算（最多 100 条）
- * - 大小写不敏感的文件扩展名匹配
- *
- * 使用场景 Use Cases:
- * - 文件页面: 传入 FileContext，文件相关工具（githistory, nbviewer）可启用
- * - 仓库主页: 传入 RepositoryContext，仓库级工具（GitHub.dev, DeepWiki 等）可启用
- * - 其他页面: 传入 null，只有无条件工具可启用
- *
- * @module toolStateManager
+ * Formats an extension list as a concise condition pill label
  */
-
-/**
- * LRU 缓存：存储已计算的工具状态，避免重复计算
- * LRU Cache: Stores computed tool states to avoid recomputation
- * 最多缓存 100 条记录，插入时若超限则驱逐最旧条目，无 TTL 过期
- * Max 100 entries, evicts oldest on insertion when full, no TTL expiration
- */
-const stateCache = new Map<string, ToolState>();
-const MAX_CACHE_SIZE = 100;
-
-/**
- * 生成缓存键：基于工具名和当前 URL
- * Generate cache key: based on tool name and current URL
- */
-function getCacheKey(toolName: string, context: FileContext | RepositoryContext | null): string {
-  const url = context?.currentUrl || 'null';
-  return `${toolName}:${url}`;
-}
-
-/**
- * 清除缓存（用于测试）
- * Clear cache (for testing)
- */
-export function clearCache(): void {
-  stateCache.clear();
-}
-
-/**
- * 计算单个工具的启用状态
- * Computes the enabled state for a single tool
- *
- * 规则说明 Logic explanation:
- * 1. 如果工具没有 enableCondition，则总是启用 No condition = always enabled
- * 2. 如果工具需要 filePath 但上下文不是文件页面，则禁用 Requires file but context is null = disabled
- * 3. 如果工具限制了扩展名且当前文件扩展名不匹配，则禁用 Extension mismatch = disabled
- * 4. 其他情况启用 Otherwise enabled
- *
- * @param tool - 工具配置 Tool configuration
- * @param context - 文件上下文、仓库上下文或 null File context, repository context, or null
- * @returns 工具状态 Tool state
- *
- * @example
- * const githistory = { name: 'githistory', urlTemplate: '...', enableCondition: { requiresFilePath: true } };
- * const fileContext = { owner: 'owner', repo: 'repo', ref: 'main', filePath: 'README.md', ... };
- * computeToolState(githistory, fileContext);
- * // { toolName: 'githistory', enabled: true, url: 'https://...', disabledReason: null }
- */
-export function computeToolState(
-  tool: ToolEntry,
-  context: FileContext | RepositoryContext | null
-): ToolState {
-  // 检查缓存 Check cache
-  const cacheKey = getCacheKey(tool.name, context);
-  const cached = stateCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  // 计算新状态 Compute new state
-  const state = computeToolStateInternal(tool, context);
-
-  // 缓存结果（LRU 驱逐）Cache result (LRU eviction)
-  if (stateCache.size >= MAX_CACHE_SIZE) {
-    // 删除最旧的条目（Map 保证插入顺序）Delete oldest entry (Map maintains insertion order)
-    const firstKey = stateCache.keys().next().value;
-    if (firstKey) {
-      stateCache.delete(firstKey);
+export function formatConditionBadge(
+  requiresFilePath?: boolean,
+  fileExtensions?: string[]
+): string | null {
+  if (fileExtensions && fileExtensions.length > 0) {
+    if (fileExtensions.length === 1) {
+      return `.${fileExtensions[0]} only`;
     }
+    if (fileExtensions.length === 2) {
+      return `.${fileExtensions[0]}, .${fileExtensions[1]}`;
+    }
+    return `.${fileExtensions[0]} +${fileExtensions.length - 1}`;
   }
-  stateCache.set(cacheKey, state);
 
-  return state;
+  if (requiresFilePath) {
+    return 'File path only';
+  }
+
+  return null;
 }
 
-/**
- * 内部函数：实际计算工具状态（无缓存）
- * Internal function: actual state computation (no caching)
- */
-function computeToolStateInternal(
-  tool: ToolEntry,
-  context: FileContext | RepositoryContext | null
-): ToolState {
-  const toolName = tool.name;
-
-  // 如果没有启用条件，总是启用 No enable condition = always enabled
-  if (!tool.enableCondition) {
-    // 生成 URL（支持仓库和文件上下文）Generate URL (supports both repo and file context)
-    const url = context ? generateToolUrl(tool, context) : null;
-
-    return {
-      toolName,
-      enabled: true,
-      url,
-      disabledReason: null,
-    };
+function getFileDisplayName(fileContext: FileContext | null): string {
+  if (!fileContext) return '';
+  const rawName = fileContext.filePath.split('/').pop() || fileContext.filePath;
+  try {
+    return decodeURIComponent(rawName);
+  } catch {
+    return rawName;
   }
+}
 
-  // 检查是否需要文件路径 Check if file path is required
-  const isFileContext = context && 'filePath' in context;
-  if (tool.enableCondition.requiresFilePath && !isFileContext) {
+function evaluateAvailability(
+  toolName: string,
+  urlTemplate: string,
+  requiresFilePath: boolean,
+  fileExtensions: string[],
+  repoContext: RepositoryContext | null,
+  fileContext: FileContext | null
+): {
+  available: boolean;
+  url: string | null;
+  disabledTitle: string | null;
+  disabledTooltip: string | null;
+} {
+  const repoLabel = repoContext ? `${repoContext.owner}/${repoContext.repo}` : 'this repository';
+  const needsFile =
+    requiresFilePath ||
+    fileExtensions.length > 0 ||
+    urlTemplate.includes('{ref}') ||
+    urlTemplate.includes('{filepath}');
+
+  if (!repoContext && !fileContext) {
     return {
-      toolName,
-      enabled: false,
+      available: false,
       url: null,
-      disabledReason: '仅适用于文件页面',
+      disabledTitle: 'Open a GitHub repository',
+      disabledTooltip: `Navigate to a GitHub repository to launch ${toolName}.`,
     };
   }
 
-  // 检查扩展名限制 Check file extension restrictions
-  if (tool.enableCondition.fileExtensions && tool.enableCondition.fileExtensions.length > 0) {
-    // 有扩展名限制 Has extension restrictions
-    if (!isFileContext) {
+  if (needsFile && !fileContext) {
+    if (fileExtensions.length > 0) {
+      const extLabel = fileExtensions.map((e) => `.${e}`).join(', ');
+      const friendlyTarget =
+        fileExtensions.length === 1 && fileExtensions[0] === 'ipynb'
+          ? 'any Jupyter Notebook'
+          : `a matching ${extLabel} file`;
       return {
-        toolName,
-        enabled: false,
+        available: false,
         url: null,
-        disabledReason: '仅适用于文件页面',
+        disabledTitle: `Requires a ${extLabel} file path`,
+        disabledTooltip: `Current page is repository root (${repoLabel}). Open ${friendlyTarget} to activate ${toolName}.`,
       };
     }
 
-    const allowedExtensions = tool.enableCondition.fileExtensions;
-    const fileExtension = (context as FileContext).extension; // 已经是小写 Already lowercase
+    return {
+      available: false,
+      url: null,
+      disabledTitle: 'Requires a file path',
+      disabledTooltip: `Current page is repository root (${repoLabel}). Open any file (/blob/...) to activate ${toolName}.`,
+    };
+  }
 
-    if (!allowedExtensions.includes(fileExtension)) {
-      // 扩展名不匹配 Extension mismatch
-      const extensionList = allowedExtensions.map((ext) => `.${ext}`).join(', ');
+  if (fileExtensions.length > 0 && fileContext) {
+    if (!fileExtensions.includes(fileContext.extension.toLowerCase())) {
+      const extLabel = fileExtensions.map((e) => `.${e}`).join(', ');
+      const fileName = getFileDisplayName(fileContext);
       return {
-        toolName,
-        enabled: false,
+        available: false,
         url: null,
-        disabledReason: `仅适用于 ${extensionList} 文件`,
+        disabledTitle: `Requires a ${extLabel} file path`,
+        disabledTooltip: `Current file (${fileName}) is not a ${extLabel} file. Open a matching file to activate ${toolName}.`,
       };
     }
   }
 
-  // 所有条件满足，启用工具 All conditions met, enable tool
-  const url = context ? generateToolUrl(tool, context) : null;
+  const activeContext = fileContext || repoContext;
+  if (!activeContext) {
+    return {
+      available: false,
+      url: null,
+      disabledTitle: 'Unavailable',
+      disabledTooltip: `Unable to resolve URL for ${toolName}.`,
+    };
+  }
+
+  const safeUrl = generateSafeToolUrl({ urlTemplate }, activeContext);
+  if (!safeUrl) {
+    return {
+      available: false,
+      url: null,
+      disabledTitle: 'Invalid URL template',
+      disabledTooltip: `The URL template for ${toolName} did not resolve to a safe http(s) URL.`,
+    };
+  }
+
   return {
-    toolName,
-    enabled: true,
-    url,
-    disabledReason: null,
+    available: true,
+    url: safeUrl,
+    disabledTitle: null,
+    disabledTooltip: null,
+  };
+}
+
+function resolveBuiltinTool(
+  tool: BuiltinToolEntry,
+  repoContext: RepositoryContext | null,
+  fileContext: FileContext | null
+): ResolvedToolItem {
+  const requiresFilePath = Boolean(tool.enableCondition?.requiresFilePath);
+  const fileExtensions = tool.enableCondition?.fileExtensions ?? [];
+  const isConditional = requiresFilePath || fileExtensions.length > 0;
+
+  const evalResult = evaluateAvailability(
+    tool.name,
+    tool.urlTemplate,
+    requiresFilePath,
+    fileExtensions,
+    repoContext,
+    fileContext
+  );
+
+  let unlockedSubtitle: string | null = null;
+  if (isConditional && evalResult.available && fileContext) {
+    if (tool.id === 'nbviewer') {
+      unlockedSubtitle = 'Render Jupyter notebook';
+    } else if (tool.id === 'githistory') {
+      unlockedSubtitle = 'Browse file commit evolution';
+    }
+  }
+
+  return {
+    id: tool.id,
+    name: tool.name,
+    subtitle: tool.subtitle,
+    compactSubtitle: tool.compactSubtitle,
+    urlTemplate: tool.urlTemplate,
+    group: tool.group,
+    isCustom: false,
+    available: evalResult.available,
+    url: evalResult.url,
+    conditionBadge: tool.conditionBadge ?? formatConditionBadge(requiresFilePath, fileExtensions),
+    disabledTitle: evalResult.disabledTitle,
+    disabledTooltip: evalResult.disabledTooltip,
+    unlockedSubtitle,
+    isConditional,
+  };
+}
+
+function resolveCustomTool(
+  tool: CustomToolEntry,
+  repoContext: RepositoryContext | null,
+  fileContext: FileContext | null
+): ResolvedToolItem {
+  const fileExtensions = tool.fileExtensions ?? [];
+  const requiresFilePath =
+    Boolean(tool.requiresFilePath) ||
+    fileExtensions.length > 0 ||
+    tool.urlTemplate.includes('{ref}') ||
+    tool.urlTemplate.includes('{filepath}');
+  const isConditional = requiresFilePath || fileExtensions.length > 0;
+
+  const evalResult = evaluateAvailability(
+    tool.name,
+    tool.urlTemplate,
+    requiresFilePath,
+    fileExtensions,
+    repoContext,
+    fileContext
+  );
+
+  const subtitle = tool.subtitle?.trim() || tool.urlTemplate;
+
+  return {
+    id: tool.id,
+    name: tool.name,
+    subtitle,
+    compactSubtitle: tool.subtitle?.trim() || 'Custom tool',
+    urlTemplate: tool.urlTemplate,
+    group: 'custom',
+    isCustom: true,
+    available: evalResult.available,
+    url: evalResult.url,
+    conditionBadge: formatConditionBadge(requiresFilePath, fileExtensions),
+    disabledTitle: evalResult.disabledTitle,
+    disabledTooltip: evalResult.disabledTooltip,
+    unlockedSubtitle: isConditional && evalResult.available ? subtitle : null,
+    isConditional,
   };
 }
 
 /**
- * 批量计算所有工具的状态
- * Computes states for all tools
- *
- * @param tools - 工具配置列表 List of tool configurations
- * @param context - 文件上下文、仓库上下文或 null File context, repository context, or null
- * @returns Map<工具名, 工具状态> Map of tool name to tool state
- *
- * @example
- * const tools = [{ name: 'githistory', ... }, { name: 'nbviewer', ... }];
- * const fileContext = { owner: 'owner', repo: 'repo', ref: 'main', filePath: 'notebook.ipynb', extension: 'ipynb', ... };
- * const states = computeAllToolStates(tools, fileContext);
- * states.get('githistory'); // { enabled: true, ... }
- * states.get('nbviewer'); // { enabled: true, ... }
+ * Resolves all user-enabled built-in and custom tools for the current page context.
+ * Strictly preserves user-configured ordering.
  */
-export function computeAllToolStates(
-  tools: readonly ToolEntry[],
-  context: FileContext | RepositoryContext | null
-): Map<string, ToolState> {
-  const result = new Map<string, ToolState>();
+export function resolveToolsForContext(
+  preferences: UserPreferencesV2,
+  repoContext: RepositoryContext | null,
+  fileContext: FileContext | null
+): ResolvedToolItem[] {
+  const disabledSet = new Set<string>(preferences.disabledBuiltins);
+  const resolved: ResolvedToolItem[] = [];
 
-  for (const tool of tools) {
-    const state = computeToolState(tool, context);
-    result.set(tool.name, state);
+  for (const id of preferences.builtinOrder) {
+    if (disabledSet.has(id)) continue;
+    const tool = TOOL_BY_ID[id];
+    if (!tool) continue;
+    resolved.push(resolveBuiltinTool(tool, repoContext, fileContext));
   }
 
-  return result;
+  for (const customTool of preferences.customTools) {
+    if (!customTool.enabled) continue;
+    resolved.push(resolveCustomTool(customTool, repoContext, fileContext));
+  }
+
+  return resolved;
+}
+
+export interface PopupQuickLaunchResult {
+  /** 'pinned' when showing explicit user pins, 'suggested' when user has 0 active pins */
+  mode: 'pinned' | 'suggested';
+  /** Tools rendered in the Quick Launch 2x2 grid */
+  items: ResolvedToolItem[];
+  /** Set of tool IDs explicitly pinned by the user */
+  explicitPinnedIds: Set<string>;
+}
+
+/**
+ * Selects Quick Launch tools for Toolbar Popup with honest Pinned vs Suggested semantics (P2-05):
+ * - If the user has 1..4 enabled pinned tools, returns ONLY those explicitly pinned tools under 'pinned'.
+ * - If the user has unpinned everything (0 active pins), returns up to 4 recommended tools under 'suggested'.
+ */
+export function resolvePopupQuickLaunch(
+  resolvedTools: readonly ResolvedToolItem[],
+  pinnedToolIds: readonly string[]
+): PopupQuickLaunchResult {
+  const byId = new Map(resolvedTools.map((tool) => [tool.id, tool]));
+  const explicitPinned: ResolvedToolItem[] = [];
+  const explicitPinnedIds = new Set<string>();
+
+  for (const id of pinnedToolIds) {
+    const found = byId.get(id);
+    if (found && explicitPinned.length < 4 && !explicitPinnedIds.has(found.id)) {
+      explicitPinnedIds.add(found.id);
+      explicitPinned.push(found);
+    }
+  }
+
+  if (explicitPinned.length > 0) {
+    return {
+      mode: 'pinned',
+      items: explicitPinned,
+      explicitPinnedIds,
+    };
+  }
+
+  const suggested: ResolvedToolItem[] = [];
+  const selectedIds = new Set<string>();
+  for (const tool of resolvedTools) {
+    if (!selectedIds.has(tool.id) && !tool.isConditional && suggested.length < 4) {
+      selectedIds.add(tool.id);
+      suggested.push(tool);
+    }
+  }
+  for (const tool of resolvedTools) {
+    if (!selectedIds.has(tool.id) && suggested.length < 4) {
+      selectedIds.add(tool.id);
+      suggested.push(tool);
+    }
+  }
+
+  return {
+    mode: 'suggested',
+    items: suggested,
+    explicitPinnedIds,
+  };
 }

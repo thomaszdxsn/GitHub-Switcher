@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-09
+
+### Added
+- **Direction A — GitHub Primer Seamless Redesign**: Complete visual and UX overhaul matching GitHub Primer Light & Dark themes
+- **Pure Vector `Prism Portal` Brand Identity**: Replaced legacy watermarked icon and `"GS"` SVG with pure vector `Prism Portal` icons (`16/32/48/64/128px` + `assets/icon.svg`) and `20×20` pure vector SVG micro-icons for all 9 built-in tools, custom tools, and monochrome Light/Dark disabled states
+- **Native Repo Header Trigger (`Switch ▾`) + Edge Capsule Fallback**: 32px native Primer button mounted beside `Pin / Watch / Fork / Star` in `ul.pagehead-actions`, with automatic fallback to a clean 32px Edge Capsule on `< 768px` viewports, anchor timeout (500ms), or user preference
+- **Keyboard Shortcut (`Alt+G`)**: Toggle the launcher popover anywhere on a repository page (automatically suppressed inside editable fields)
+- **`336px` Shadow DOM Grouped Popover**: Four semantic sections (`AI UNDERSTAND`, 3-column `INSTANT IDE` tiles, contextual `FILE & HISTORY` with hover tooltips & auto-unlock `Ready` badges, and `CUSTOM`), wired `Open in new tab` switch, and inline `+ Add Custom Tool` slide-over drawer
+- **`340px` Chrome Toolbar Popup**: `2×2` Pinned Quick Launch grid, remaining tools list, Dark/Light theme sync, and a gentle privacy-first non-repo empty state powered by zero-permission `GS_GET_CONTEXT` tab messaging
+- **`920px` Primer Clean Options Page**: `Preferences` (Opening Behavior, Trigger Placement, Appearance Theme), drag-sortable `Built-in Tools (9)` with Popup pinning (up to 4), and `Custom Tools` CRUD with inline variable chips (`{owner}`, `{repo}`, `{ref}`, `{filepath}`) and live URL preview
+- **Strict Custom URL Security Validator**: Enforces `https://` / `http://` protocol whitelist (blocks `javascript:`, `data:`, `vbscript:`, `file:`, and protocol-relative `//`), placeholder validation, and `chrome.storage.sync` byte-quota safety checks
+- **Schema v2 & Lossless v1 → v2 Migration**: Preserves existing v1.1.0 tool ordering, disabled tools, and `openInNewTab` preferences automatically on upgrade
+- **Positive Repository DOM Signal Guard & Anti-Flicker SPA Observer**: Verifies repository DOM markers before mounting, observes `<html data-color-mode>` live, and avoids redundant DOM rebuilds on unchanged repo/file contexts
+- **Refreshed Chrome Web Store Visual Suite**: 8 verified 24-bit RGB PNG store screenshots and promo tiles (`440×280`, `920×680`, `1400×560`)
+
+### Security & Permissions
+- Strictly maintained `permissions: ["storage"]` and `content_scripts: ["https://github.com/*/*"]` — zero upgrade warnings for existing users
+
 ## [1.1.0] - 2025-11-17
 
 ### Added

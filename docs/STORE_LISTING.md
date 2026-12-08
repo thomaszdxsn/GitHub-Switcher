@@ -1,323 +1,100 @@
-# Chrome Web Store Listing Content
+# Chrome Web Store Listing Content — GitHub Switcher v2.0.0
 
-## Extension Name (max 45 chars)
-```
-GitHub Switcher - Developer Tools Launcher
-```
-*Character count: 43*
+## Primary Listing (English)
 
-## Short Description (max 132 chars)
+### Store Listing Name (40 / 45 chars)
+```text
+GitHub Switcher - Repo Dev & AI Launcher
 ```
-Quick access to 9 developer tools for GitHub repos. Customize tool order, hide unwanted tools. GitHub.dev, CodeSandbox, and more.
+
+### Manifest Extension Name
+```text
+GitHub Switcher
 ```
-*Character count: 130*
 
-## Detailed Description (recommended 500+ words)
+### Short Description (126 / 132 chars)
+```text
+Launch GitHub.dev, DeepWiki, CodeWiki, StackBlitz & custom URLs right from any repo header or popup. Dark/Light, storage-only.
+```
 
+### Detailed Description
 ```markdown
-# GitHub Switcher
+GitHub Switcher adds a native Switch button right next to Watch, Fork, and Star on GitHub repository pages—plus a Chrome toolbar popup—so you can launch 9 built-in developer & AI tools or your own custom URL templates in one click.
 
-Enhance your GitHub workflow with instant access to third-party developer tools. A lightweight sidebar button appears on every GitHub repository page, giving you one-click access to 9 powerful development tools.
+⚠️ Note: GitHub Switcher launches external developer tools for repositories; it does NOT access Chrome cookies, GitHub tokens, or switch GitHub accounts.
 
-## ✨ Features
+🚀 BUILT-IN TOOLS (ORGANIZED FOR SPEED)
+• AI Understand:
+  - DeepWiki — AI-powered repository documentation and Q&A
+  - CodeWiki — Google AI interactive code & documentation explorer
+  - gitdiagram — Interactive architecture & dependency diagrams
+  - gitingest — Turn an entire repository into prompt-ready text for LLMs
+• Instant IDE:
+  - GitHub.dev — Edit code immediately in VS Code for the Web
+  - CodeSandbox — Cloud development sandbox with live preview
+  - StackBlitz — Instant WebContainers dev environment
+• File & History (Context-Aware):
+  - nbviewer — Clean Jupyter Notebook rendering (auto-unlocks on .ipynb files)
+  - githistory — Interactive Git timeline & blame history (auto-unlocks on file pages)
 
-**9 Integrated Developer Tools:**
+✨ WHAT'S NEW IN v2.0.0
+• Native GitHub Primer Entry: Fits natively beside Pin/Watch/Fork/Star (`Switch ▾`) with an optional Edge Capsule placement in Options.
+• Automatic Dark & Light Theme Sync: Matches your GitHub color mode seamlessly.
+• Chrome Toolbar Popup: Quick-launch your 2×2 pinned favorites or check repository status anytime from the browser toolbar.
+• Custom URL Templates: Add your own tools using `{owner}`, `{repo}`, `{ref}`, and `{filepath}` placeholders with live URL validation (e.g., Sourcegraph, OpenGrok, internal mirrors).
+• Open in New Tab / Current Tab Switch: Fully wired across the repo popover, toolbar popup, and Options page.
+• Smarter Route Filtering: Automatically ignores non-repository GitHub pages (such as `/copilot/c/...`, `/settings/...`, `/orgs/...`, `/education/...`, `/skills/...`, `/mcp/...`) and strips query/hash clutter cleanly.
 
-1. **GitHub.dev** - Edit code directly in VS Code for the Web, no setup required
-2. **DeepWiki** - AI-powered documentation explorer and code analyzer
-3. **CodeWiki** - AI-enhanced code and documentation browser for GitHub repos
-4. **CodeSandbox** - Full-featured online code editor with live preview
-5. **StackBlitz** - Instant full-stack development environment in your browser
-6. **nbviewer** - Enhanced Jupyter notebook viewer with better rendering
-7. **gitdiagram** - Visualize repository structure and dependencies as diagrams
-8. **gitingest** - Analyze repository metrics, complexity, and insights
-9. **githistory** - Interactive file history and code evolution visualization
-
-**Customization & Flexibility:**
-
-⚙️ **Tool Management**: Enable/disable individual tools to declutter your menu
-🔄 **Custom Ordering**: Drag and drop to reorder tools based on your workflow
-🎚️ **Reset Anytime**: Restore default settings with one click
-💾 **Sync Across Devices**: Your preferences automatically sync via Chrome Sync
-
-**Why Use GitHub Switcher?**
-
-⚡ **Lightning Fast**: One-click access to tools without manually typing URLs or bookmarks
-🎯 **Context-Aware**: Automatically detects repository owner/name from the current page
-🔒 **Privacy First**: No data collection, no tracking, all processing happens locally in your browser
-📱 **Sync Preferences**: Your tool preferences sync across Chrome devices (via Chrome Sync)
-♿ **Accessible**: Full keyboard navigation and screen reader support (ARIA compliant)
-🌐 **Always Available**: Fixed sidebar button stays accessible while scrolling
-
-**Perfect For:**
-
-- 🧑‍💻 Developers who frequently use GitHub.dev for quick edits
-- 📊 Data scientists viewing Jupyter notebooks with nbviewer
-- 🎨 Frontend developers testing code in CodeSandbox/StackBlitz
-- 📈 Team leads analyzing repository structure with gitdiagram
-- 🔍 Code reviewers exploring file history with githistory
-- 🤖 AI/ML practitioners using DeepWiki for code exploration
-
-## 🚀 How It Works
-
-1. **Visit any GitHub repository** (e.g., `github.com/microsoft/vscode`)
-2. **Click the sidebar button** on the left side of the page (shows "Tools" vertically)
-3. **Select a tool** from the dropdown menu
-4. **Tool opens automatically** with the correct repository context
-
-**Customize Your Experience** (Optional):
-
-1. **Right-click the extension icon** in Chrome toolbar
-2. **Select "Options"** to open settings page
-3. **Enable/disable tools** using toggle switches
-4. **Drag and drop** to reorder tools by priority
-5. **Click "Reset to Defaults"** to restore original settings
-
-That's it! Works out of the box, customize later if needed.
-
-## 🔐 Privacy & Permissions
-
-This extension requires minimal permissions to function:
-
-**Host Permission (`https://github.com/*/*`)**
-- Allows injection of the sidebar button on GitHub repository pages
-- Reads current URL to extract owner/repo information
-- No data transmitted to external servers
-
-**Storage Permission (`storage`)**
-- Saves your UI preferences (e.g., which tools to show)
-- Stores settings locally using Chrome's secure storage API
-- Syncs across your Chrome devices if Chrome Sync is enabled
-
-**What We DON'T Do:**
-- ❌ Collect or transmit any user data
-- ❌ Track browsing history or activity
-- ❌ Access private repository content without permission
-- ❌ Make network requests to our servers (we don't have any!)
-- ❌ Inject ads or promotional content
-
-**100% Local**: All functionality runs entirely in your browser. The extension only generates tool URLs and opens them when you click a menu item.
-
-See our full [Privacy Policy](https://thomaszdxsn.github.io/GitHub-Switcher/PRIVACY_POLICY.html) for details.
-
-## 🛠️ Technical Details
-
-- **Framework**: Built with Plasmo (Manifest V3 compliant)
-- **Bundle Size**: ~50KB uncompressed, ~6KB gzipped (lightning fast!)
-- **Test Coverage**: 97% coverage on core utilities (127 tests)
-- **Browser Support**: Chrome 88+, Edge 88+ (Manifest V3)
-- **License**: MIT (open source)
-
-## 📖 Open Source
-
-This extension is fully open source! Review the code, contribute features, or report issues:
-
-- **GitHub Repository**: [github.com/thomaszdxsn/GitHub-Switcher](https://github.com/thomaszdxsn/GitHub-Switcher)
-- **Issue Tracker**: [GitHub Issues](https://github.com/thomaszdxsn/GitHub-Switcher/issues)
-- **Contributing**: [CONTRIBUTING.md](https://github.com/thomaszdxsn/GitHub-Switcher/blob/main/CONTRIBUTING.md)
-- **Changelog**: [CHANGELOG.md](https://github.com/thomaszdxsn/GitHub-Switcher/blob/main/CHANGELOG.md)
-
-## 💬 Support
-
-Need help? Have a feature request?
-
-- **Report Bugs**: [Open an issue](https://github.com/thomaszdxsn/GitHub-Switcher/issues/new)
-- **Feature Requests**: [Start a discussion](https://github.com/thomaszdxsn/GitHub-Switcher/discussions)
-- **Contact**: thomaszdxsn@gmail.com
-
-## 🎯 Roadmap
-
-Upcoming features in development:
-- ~~Custom tool configuration (add your own tools)~~ ✅ **Shipped in v0.4.0**
-- ~~Tool search and filtering~~ ✅ **Shipped in v0.4.0** (enable/disable)
-- Keyboard shortcuts (e.g., `Ctrl+K` to open menu)
-- Add your own custom tools (URL templates)
-- More third-party tool integrations
-- Firefox and Safari support
-
-## ⭐ Version History
-
-**v0.4.0** (Upcoming Release)
-- Tool management settings page
-- Enable/disable individual tools
-- Drag & drop tool reordering
-- Reset to default settings
-- 97% test coverage (127 passing tests)
-- SortableJS integration for smooth UX
-
-**v0.3.0** (Previous Release)
-- Added CodeWiki as 9th tool
-- Updated tool ordering
-- Enhanced accessibility
-
-**v0.2.0** (Previous Release)
-- GitHub SPA navigation support
-- Smart menu positioning
-- Full keyboard accessibility
-- Initial release with 8 tools
-
-See [CHANGELOG.md](https://github.com/thomaszdxsn/GitHub-Switcher/blob/main/CHANGELOG.md) for detailed release notes.
+🔒 PRIVACY & MINIMAL PERMISSIONS
+• Storage only (`storage`): Saves your tool order, pinned items, theme preference, and custom templates locally via `chrome.storage.sync`.
+• GitHub repository match (`https://github.com/*/*`): Strictly parses the repository `{owner}`, `{repo}`, `{ref}`, and `{filepath}` from the current page URL to build launch links.
+• Zero analytics, zero ads, zero cookies read, zero external telemetry servers.
+```
 
 ---
 
-**Made with ❤️ by developers, for developers.**
+## Chinese Reference Listing (`zh_CN`)
 
-If you find this extension helpful, please leave a review and share it with your team! ⭐
-```
-
-## Category
-**Developer Tools**
-
-## Primary Language
-**English**
-
-## Tags/Keywords
-- github
-- developer tools
-- github.dev
-- codesandbox
-- stackblitz
-- productivity
-- code editor
-- jupyter notebooks
-- repository tools
-- version control
-
-## Support URL
-```
-https://github.com/thomaszdxsn/GitHub-Switcher/issues
-```
-
-## Homepage URL
-```
-https://github.com/thomaszdxsn/GitHub-Switcher
-```
-
-## Privacy Policy URL
-```
-https://thomaszdxsn.github.io/GitHub-Switcher/PRIVACY_POLICY.html
-```
-*(Must be hosted publicly - see setup instructions below)*
+- **商店名称**（32 字符）：`GitHub Switcher - 仓库开发与 AI 工具启动器`
+- **一句话简介**（85 字符）：`在 GitHub 仓库页与插件弹窗一键打开 GitHub.dev、DeepWiki、CodeWiki 等 9 款工具与自定义 URL 模板。原生融合、深浅自适应、零追踪。`
 
 ---
 
-## 📸 Screenshot Descriptions
+## Chrome Web Store Privacy Practices & Review Disclosures
 
-**Screenshot 1: Sidebar Button on GitHub Repository**
-> Shows the fixed sidebar button ("Tools" text vertically aligned) on a GitHub repository page. The button is positioned on the left side with high contrast for easy visibility.
-
-**Screenshot 2: Dropdown Menu with Custom Tools**
-> Displays the dropdown menu showing only enabled tools in custom order. Demonstrates tool management flexibility - users can hide unused tools and prioritize frequently-used ones.
-
-**Screenshot 3: Tool in Action - GitHub.dev**
-> Shows a repository opened in GitHub.dev (VS Code for the Web) after clicking the menu item. Demonstrates the seamless transition from GitHub to the integrated tool.
-
-**Screenshot 4: Tool in Action - nbviewer**
-> Shows a Jupyter notebook rendered in nbviewer, demonstrating the specialized tool integration for data science workflows.
-
-**Screenshot 5: Tool Management Settings Page**
-> Shows the options page with tool list, enable/disable switches, drag-and-drop handles, and reset button. Demonstrates customization capabilities (reorder tools, toggle visibility).
-
----
-
-## 🎨 Promotional Tile Specifications
-
-### Small Promo Tile (Required)
-- **Size**: 440×280 pixels
-- **Format**: PNG (24-bit)
-- **Content**: 
-  - Extension icon (centered or left-aligned)
-  - Text: "GitHub Switcher" (bold, large font)
-  - Subtitle: "9 Developer Tools, One Click"
-  - Simple background gradient or solid color
-  - Include tool icons (GitHub.dev, CodeSandbox, StackBlitz, etc.)
-
-### Large Promo Tile (Optional but Recommended)
-- **Size**: 920×680 pixels
-- **Format**: PNG (24-bit)
-- **Content**:
-  - Same branding as small tile
-  - Additional space for feature highlights
-  - Screenshots or mockups of the extension in action
-  - Call-to-action text: "Install Now" or "Try Free"
-
-### Marquee Promo Tile (Optional - for Featured Placement)
-- **Size**: 1400×560 pixels
-- **Format**: PNG (24-bit)
-- **Content**:
-  - Wide format showcasing extension interface
-  - Key feature callouts (privacy, speed, accessibility)
-  - Professional design matching Chrome Web Store guidelines
+- **Category**: `Developer Tools`
+- **Single Purpose Description**:
+  ```text
+  Provides a quick launcher menu on GitHub repository pages and the extension popup to open the current repository or file in developer and AI analysis tools using client-side URL templates.
+  ```
+- **`storage` Permission Justification**:
+  ```text
+  Used solely to persist and sync user preferences locally via chrome.storage.sync, including tool enable/disable toggles, custom display order, pinned quick-launch tools, opening behavior (new vs. current tab), theme mode, and user-defined https/http URL templates.
+  ```
+- **Host Access (`https://github.com/*/*`) Justification**:
+  ```text
+  Used solely by the content script on GitHub repository pages to parse {owner}, {repo}, {ref}, and {filepath} from the current repository URL, detect GitHub's light/dark theme attribute, inject the native launcher button cleanly into the repository page header, and provide active repository context to the toolbar popup via in-page messaging. No page content or user credentials are collected or transmitted.
+  ```
+- **Data Usage Disclosures**: No user data collected / Does not sell or transfer user data.
+- **Privacy Policy URL**: `https://thomaszdxsn.github.io/GitHub-Switcher/PRIVACY_POLICY.html` *(requires GitHub Pages enabled on `main` / `/docs` before CWS submission; static `docs/PRIVACY_POLICY.html` is included in this repo)*
+- **Support URL**: `https://github.com/thomaszdxsn/GitHub-Switcher/issues`
+- **Homepage URL**: `https://github.com/thomaszdxsn/GitHub-Switcher`
 
 ---
 
-## 📋 Pre-Submission Checklist
+## Store Visual Assets (`assets/store/`)
 
-### Required Before Submission
-- [ ] Small promo tile (440×280 PNG) created and exported
-- [ ] 3-5 screenshots (1280×800 or 640×400) captured and optimized
-- [ ] Privacy policy hosted at public URL (GitHub Pages recommended)
-- [ ] Extension name, short description, detailed description finalized
-- [ ] Support email or URL configured
-- [ ] Chrome Web Store Developer account registered ($5 fee paid)
-- [ ] Extension tested in Chrome stable (latest version)
-- [ ] Manifest includes author field
-- [ ] Manifest includes storage permission
-- [ ] Build output reviewed for correct version number
+- **Store Icon (`RGBA` PNG with 16px transparent padding)**: `assets/store/store-icon-128.png` (`128×128` RGBA, `96×96` Prism Portal artwork centered)
+- **Screenshots & Promo Tiles (`24-bit RGB` PNG, no alpha channel)**:
 
-### Optional but Recommended
-- [ ] Large promo tile (920×680 PNG) created
-- [ ] Demo video (2-3 minutes) uploaded to YouTube
-- [ ] Localization for additional languages (Chinese, Spanish, etc.)
-- [ ] Feature graphic (1400×560 PNG) for homepage placement
-- [ ] Beta testing with small user group completed
-- [ ] Analytics/feedback mechanism considered (optional)
-
----
-
-## 🚀 Publishing Process
-
-### Step 1: Prepare Assets
-1. Take screenshots at 1280×800 resolution
-2. Design promo tiles using Figma/Canva/Photoshop
-3. Export all images as optimized PNGs
-
-### Step 2: Host Privacy Policy
-1. Enable GitHub Pages in repo settings (Settings → Pages)
-2. Set source to `main` branch, `/docs` folder
-3. Verify privacy policy accessible at `https://thomaszdxsn.github.io/GitHub-Switcher/PRIVACY_POLICY.html`
-
-### Step 3: Build Production Bundle
-1. Run `pnpm build` to generate `build/chrome-mv3-prod/`
-2. Verify manifest.json has correct version and author
-3. Test extension locally in Chrome
-
-### Step 4: Create ZIP Archive
-```bash
-cd build/chrome-mv3-prod/
-zip -r github-switcher-v1.0.0.zip .
-```
-
-### Step 5: Submit to Chrome Web Store
-1. Log in to [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole)
-2. Click "New Item" and upload ZIP file
-3. Fill in store listing details (name, description, category, etc.)
-4. Upload screenshots and promo tiles
-5. Set privacy policy URL
-6. Choose visibility (Public/Unlisted)
-7. Submit for review (typically 1-3 business days)
-
-### Step 6: Monitor Review Status
-- Check email for review updates
-- Address any rejection reasons promptly
-- Once approved, extension goes live automatically
-
----
-
-## 📝 Notes
-
-- **Version Numbering**: Consider bumping to `1.0.0` for first public release (instead of `0.1.0`)
-- **Review Time**: Typically 1-3 business days, but can take up to 7 days
-- **Rejection Reasons**: Common issues include missing privacy policy, unclear permissions, or policy violations
-- **Updates**: After approval, updates typically review faster (same day to 24 hours)
-- **Pricing**: This extension is free. No monetization or in-app purchases.
+| Asset | File | Dimensions | CWS Slot / Notes |
+|---|---|---|---|
+| Store Icon | `assets/store/store-icon-128.png` | `128×128` RGBA | Chrome Web Store icon (96×96 graphic + 16px transparent margin) |
+| Screenshot 1 | `assets/store/screenshot-1-repo-dark.png` | `1280×800` RGB | Live GitHub Dark repo header `Switch ▾` + grouped 336px Shadow DOM popover |
+| Screenshot 2 | `assets/store/screenshot-2-ipynb-unlocked.png` | `1280×800` RGB | Live GitHub Light `.ipynb` view with `nbviewer` & `githistory` unlocked (`2 Ready`) |
+| Screenshot 3 | `assets/store/screenshot-3-toolbar-popup.png` | `1280×800` RGB | 340px Chrome Toolbar Popup in Dark Repo, Light `.ipynb`, and Empty states |
+| Screenshot 4 | `assets/store/screenshot-4-options-custom-tools.png` | `1280×800` RGB | 920px Primer Clean Options with Built-in Tools & Custom URL Builder live preview |
+| Screenshot 5 | `assets/store/screenshot-5-privacy-quick-add.png` | `1280×800` RGB | Storage-only privacy highlights & inline `+ Add Custom Tool` popover drawer |
+| Small Promo Tile | `assets/store/small-promo-440x280.png` | `440×280` RGB | **CWS Small promo tile slot** |
+| Marquee Promo Tile | `assets/store/marquee-promo-1400x560.png` | `1400×560` RGB | **CWS Marquee promo tile slot** |
+| Large Promo Graphic | `assets/store/large-promo-920x680.png` | `920×680` RGB | Internal design / marketing asset (not an active CWS upload slot) |

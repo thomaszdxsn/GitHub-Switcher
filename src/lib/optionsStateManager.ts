@@ -1,144 +1,232 @@
-import { TOOLS } from './config';
-import { DEFAULT_PREFERENCES, loadPreferences, savePreferences } from './storage';
-import type { UserPreferences } from './types';
+import {
+  type CustomToolInput,
+  executeStorageMutation,
+  loadPreferencesV2,
+  validateCustomToolInput,
+} from './storage';
+import type {
+  BuiltinToolId,
+  CustomToolEntry,
+  ThemeMode,
+  TriggerPlacement,
+  UserPreferencesV2,
+} from './types';
+
+export type { CustomToolInput };
+export { validateCustomToolInput };
 
 /**
- * Options page specific tool configuration management
- * Handles user preferences for tool ordering and enabling/disabling
+ * Loads v2 preferences for the Options page with corruption warning flag
  */
-
-/**
- * Validates and sanitizes user tool configuration
- * Repairs corrupted data by removing duplicates and invalid IDs
- *
- * @param config - User configuration to validate
- * @returns Sanitized configuration or default if unrepairable
- */
-export function validateToolConfiguration(config: UserPreferences): UserPreferences {
-  // Validate enabledTools
-  const validEnabledTools = Array.from(
-    new Set(config.enabledTools.filter((id) => id >= 1 && id <= 9))
-  );
-
-  // Ensure at least 1 tool is enabled (FR-011 constraint)
-  if (validEnabledTools.length === 0) {
-    return DEFAULT_PREFERENCES;
-  }
-
-  // Validate toolOrder if it exists
-  let validToolOrder: number[] | undefined = config.toolOrder;
-  if (config.toolOrder) {
-    const uniqueOrder = Array.from(new Set(config.toolOrder));
-    const validOrder = uniqueOrder.filter((id) => id >= 1 && id <= 9);
-
-    // toolOrder must contain all 9 tools if it exists
-    if (validOrder.length !== 9) {
-      validToolOrder = undefined; // Fall back to default order
-    } else {
-      validToolOrder = validOrder;
-    }
-  }
-
-  return {
-    ...config,
-    enabledTools: validEnabledTools,
-    toolOrder: validToolOrder,
-  };
-}
-
-/**
- * Loads and validates user tool configuration
- * Returns default config if data is corrupted
- *
- * @returns Promise resolving to {config, hasWarning}
- */
-export async function loadToolConfigurationForOptions(): Promise<{
-  config: UserPreferences;
+export async function loadPreferencesForOptions(): Promise<{
+  config: UserPreferencesV2;
   hasWarning: boolean;
 }> {
-  const rawConfig = await loadPreferences();
-  const validatedConfig = validateToolConfiguration(rawConfig);
-
-  // Check if validation changed anything (data corruption detected)
-  // Don't show warning if enabledTools was empty (first-time use)
-  const configChanged = JSON.stringify(rawConfig) !== JSON.stringify(validatedConfig);
-  const hasWarning = configChanged && rawConfig.enabledTools.length > 0;
-
+  const { preferences, repaired } = await loadPreferencesV2();
   return {
-    config: validatedConfig,
-    hasWarning,
+    config: preferences,
+    hasWarning: repaired,
   };
 }
 
 /**
- * Saves tool order to storage
- * Validates order contains all 9 unique tool IDs
- *
- * @param toolOrder - New tool order array
+ * Updates top-level Preferences via serialized background write queue
  */
-export async function saveToolOrder(toolOrder: number[]): Promise<void> {
-  // Validate: must contain all 9 unique IDs
-  const uniqueIds = Array.from(new Set(toolOrder));
-  if (uniqueIds.length !== 9 || !uniqueIds.every((id) => id >= 1 && id <= 9)) {
-    throw new Error('Invalid tool order: must contain all 9 unique tool IDs (1-9)');
-  }
+export async function updateGeneralPreferences(
+  patch: Partial<{
+    openInNewTab: boolean;
+    triggerPlacement: TriggerPlacement;
+    themeMode: ThemeMode;
+  }>
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'update_general', patch });
+  return result.preferences;
+}
 
-  const currentPrefs = await loadPreferences();
-  await savePreferences({
-    ...currentPrefs,
-    toolOrder,
+/**
+ * Saves reordered built-in tool IDs via serialized background write queue
+ */
+export async function saveBuiltinToolOrder(order: BuiltinToolId[]): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'save_builtin_order', order });
+  return result.preferences;
+}
+
+/**
+ * Atomically moves a built-in tool up or down against the SW's latest committed order.
+ * Accepts optional targetNeighborId so retries or lost-ack reconciliation remain idempotent.
+ */
+export async function moveBuiltinTool(
+  toolId: BuiltinToolId,
+  direction: 'up' | 'down',
+  targetNeighborId?: BuiltinToolId
+): Promise<{ preferences: UserPreferencesV2; reconciled: boolean; conflict: boolean }> {
+  const result = await executeStorageMutation({
+    op: 'move_builtin_tool',
+    toolId,
+    direction,
+    targetNeighborId,
   });
+  return {
+    preferences: result.preferences,
+    reconciled: Boolean(result.meta?.reconciledFromStorage),
+    conflict: Boolean(result.meta?.conflict),
+  };
 }
 
 /**
- * Toggles a tool's enabled/disabled state
- * Prevents disabling the last enabled tool (FR-011)
- *
- * @param toolId - Tool ID to toggle (1-9)
- * @param enabled - New enabled state
- * @throws Error if trying to disable the last enabled tool
+ * Atomically repositions a built-in tool relative to its neighbor anchors on the SW's latest list
  */
-export async function toggleToolEnabled(toolId: number, enabled: boolean): Promise<void> {
-  const currentPrefs = await loadPreferences();
-
-  // Create new enabledTools array
-  let newEnabledTools: number[];
-  if (enabled) {
-    // Add tool if not already enabled
-    newEnabledTools = currentPrefs.enabledTools.includes(toolId)
-      ? currentPrefs.enabledTools
-      : [...currentPrefs.enabledTools, toolId];
-  } else {
-    // Remove tool from enabled list
-    newEnabledTools = currentPrefs.enabledTools.filter((id) => id !== toolId);
-
-    // FR-011: Prevent disabling the last tool
-    if (newEnabledTools.length === 0) {
-      throw new Error('至少需要保留一个工具启用');
-    }
+export async function reorderBuiltinRelative(
+  toolId: BuiltinToolId,
+  anchors: {
+    beforeId: BuiltinToolId | null;
+    afterId: BuiltinToolId | null;
+    fallbackIndex?: number;
   }
-
-  await savePreferences({
-    ...currentPrefs,
-    enabledTools: newEnabledTools,
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({
+    op: 'reorder_builtin_relative',
+    toolId,
+    beforeId: anchors.beforeId,
+    afterId: anchors.afterId,
+    fallbackIndex: anchors.fallbackIndex,
   });
+  return result.preferences;
 }
 
 /**
- * Resets tool configuration to default state
- * All tools enabled, default order (1-9)
+ * Enables or disables a built-in tool via serialized background write queue
  */
-export async function resetToDefault(): Promise<void> {
-  await savePreferences(DEFAULT_PREFERENCES);
+export async function toggleBuiltinToolEnabled(
+  toolId: BuiltinToolId,
+  enabled: boolean
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'toggle_builtin', toolId, enabled });
+  return result.preferences;
 }
 
 /**
- * Gets the current tool order
- * Returns custom order if set, otherwise default order (1-9)
- *
- * @param preferences - User preferences
- * @returns Array of tool IDs in display order
+ * Pins or unpins a tool for the Popup 2x2 Quick Launch grid (max 4).
+ * Accepts an explicit target boolean for idempotent retries.
  */
-export function getToolOrder(preferences: UserPreferences): number[] {
-  return preferences.toolOrder || TOOLS.map((tool) => tool.order);
+export async function toggleToolPinned(
+  toolId: string,
+  pinned?: boolean
+): Promise<{
+  preferences: UserPreferencesV2;
+  pinned: boolean;
+  limitReached: boolean;
+}> {
+  const result = await executeStorageMutation({ op: 'toggle_pinned', toolId, pinned });
+  return {
+    preferences: result.preferences,
+    pinned: Boolean(result.meta?.pinned),
+    limitReached: Boolean(result.meta?.limitReached),
+  };
+}
+
+/**
+ * Resets built-in tools order, visibility, and default pins while preserving custom tools
+ */
+export async function resetBuiltinDefaults(): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'reset_builtins' });
+  return result.preferences;
+}
+
+/**
+ * Adds a new custom URL tool atomically via serialized background write queue
+ */
+export async function addCustomTool(input: CustomToolInput): Promise<{
+  preferences: UserPreferencesV2;
+  created: CustomToolEntry;
+}> {
+  const result = await executeStorageMutation({ op: 'add_custom_tool', input });
+  if (!result.meta?.created) {
+    throw new Error('Failed to create custom tool.');
+  }
+  return {
+    preferences: result.preferences,
+    created: result.meta.created,
+  };
+}
+
+/**
+ * Updates an existing custom URL tool while preserving its enabled state unless explicitly changed
+ */
+export async function updateCustomTool(
+  id: string,
+  input: CustomToolInput
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'update_custom_tool', id, input });
+  return result.preferences;
+}
+
+/**
+ * Deletes a custom tool and removes it from pinnedToolIds if pinned
+ */
+export async function deleteCustomTool(id: string): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'delete_custom_tool', id });
+  return result.preferences;
+}
+
+/**
+ * Enables or disables a custom tool
+ */
+export async function toggleCustomToolEnabled(
+  id: string,
+  enabled: boolean
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'toggle_custom_tool', id, enabled });
+  return result.preferences;
+}
+
+/**
+ * Reorders custom tools by their IDs
+ */
+export async function reorderCustomTools(orderedIds: string[]): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({ op: 'reorder_custom_tools', orderedIds });
+  return result.preferences;
+}
+
+/**
+ * Atomically moves a custom tool up or down against the SW's latest committed list.
+ * Accepts optional targetNeighborId so retries or lost-ack reconciliation remain idempotent.
+ */
+export async function moveCustomTool(
+  id: string,
+  direction: 'up' | 'down',
+  targetNeighborId?: string
+): Promise<{ preferences: UserPreferencesV2; reconciled: boolean; conflict: boolean }> {
+  const result = await executeStorageMutation({
+    op: 'move_custom_tool',
+    id,
+    direction,
+    targetNeighborId,
+  });
+  return {
+    preferences: result.preferences,
+    reconciled: Boolean(result.meta?.reconciledFromStorage),
+    conflict: Boolean(result.meta?.conflict),
+  };
+}
+
+/**
+ * Atomically repositions a custom tool relative to its neighbor anchors on the SW's latest list
+ */
+export async function reorderCustomRelative(
+  id: string,
+  anchors: {
+    beforeId: string | null;
+    afterId: string | null;
+    fallbackIndex?: number;
+  }
+): Promise<UserPreferencesV2> {
+  const result = await executeStorageMutation({
+    op: 'reorder_custom_relative',
+    id,
+    beforeId: anchors.beforeId,
+    afterId: anchors.afterId,
+    fallbackIndex: anchors.fallbackIndex,
+  });
+  return result.preferences;
 }

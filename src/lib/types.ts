@@ -1,6 +1,40 @@
 /**
- * Type definitions for GitHub-Switcher extension
+ * Type definitions for GitHub Switcher v2.0.0
  */
+
+/**
+ * Built-in tool stable string identifiers
+ */
+export type BuiltinToolId =
+  | 'github-dev'
+  | 'deepwiki'
+  | 'codewiki'
+  | 'codesandbox'
+  | 'stackblitz'
+  | 'nbviewer'
+  | 'gitdiagram'
+  | 'gitingest'
+  | 'githistory';
+
+/**
+ * Popover / Popup display group identifiers
+ */
+export type ToolGroup = 'ai' | 'ide' | 'file' | 'custom';
+
+/**
+ * Repo page trigger placement preference
+ */
+export type TriggerPlacement = 'header-pill' | 'edge-capsule';
+
+/**
+ * Appearance theme preference
+ */
+export type ThemeMode = 'match-github' | 'light' | 'dark';
+
+/**
+ * Effective resolved color theme
+ */
+export type ResolvedTheme = 'light' | 'dark';
 
 /**
  * Result of GitHub page detection
@@ -16,7 +50,6 @@ export interface GitHubDetectionResult {
 
 /**
  * Repository context extracted from GitHub URL
- * @example { owner: 'microsoft', repo: 'vscode', currentUrl: 'https://github.com/microsoft/vscode/blob/main/README.md' }
  */
 export interface RepositoryContext {
   /** GitHub username or organization name (max 39 chars, no slashes) */
@@ -30,59 +63,112 @@ export interface RepositoryContext {
 }
 
 /**
- * UI state for the dropdown menu
+ * File context parsed from GitHub blob URL
  */
-export interface MenuState {
-  /** Whether the menu is currently visible */
-  isOpen: boolean;
+export interface FileContext {
+  /** Repository owner (username or organization) */
+  owner: string;
 
-  /** Menu positioning strategy */
-  position: 'bottom-right' | 'top-right';
+  /** Repository name */
+  repo: string;
 
-  /** Current keyboard navigation index (-1 = no focus) */
-  focusedItemIndex: number;
+  /** Git reference (branch/tag/commit) */
+  ref: string;
+
+  /** File path relative to repo root (URL-encoded) */
+  filePath: string;
+
+  /** File extension (lowercase, without dot) */
+  extension: string;
+
+  /** URL query string (with ?) */
+  query: string | null;
+
+  /** URL hash fragment (with #) */
+  hash: string | null;
+
+  /** Full GitHub URL */
+  currentUrl: string;
 }
 
 /**
- * User preferences stored in chrome.storage.sync
+ * Tool enable condition: declarative definition of tool availability
  */
-export interface UserPreferences {
-  /** Whether to open tool links in new tab (default: true per FR-008) */
+export interface ToolEnableCondition {
+  /** Whether file path is required (file pages vs repo root) */
+  requiresFilePath?: boolean;
+
+  /** Supported file extensions (lowercase, no dot); empty = all extensions */
+  fileExtensions?: string[];
+}
+
+/**
+ * User-defined custom URL tool entry
+ */
+export interface CustomToolEntry {
+  /** Unique identifier, e.g. 'custom:1733640000-a1b2' */
+  id: string;
+
+  /** Display name (1-32 chars) */
+  name: string;
+
+  /** Optional short subtitle (0-60 chars) */
+  subtitle?: string;
+
+  /** URL template starting with https:// or http:// */
+  urlTemplate: string;
+
+  /** Whether enabled in launcher menus */
+  enabled: boolean;
+
+  /** Whether this tool requires a file page (/blob/...) */
+  requiresFilePath?: boolean;
+
+  /** Normalized lowercase extensions without leading dot */
+  fileExtensions?: string[];
+}
+
+/**
+ * Schema v2 user preferences stored in chrome.storage.sync
+ */
+export interface UserPreferencesV2 {
+  /** Schema version marker */
+  schemaVersion: 2;
+
+  /** Open tool links in new tab vs current tab (default: true) */
   openInNewTab: boolean;
 
-  /** List of enabled tool order numbers (default: all enabled) */
+  /** Repo page trigger placement (default: 'header-pill') */
+  triggerPlacement: TriggerPlacement;
+
+  /** Appearance theme mode (default: 'match-github') */
+  themeMode: ThemeMode;
+
+  /** Ordered list of all 9 built-in tool IDs */
+  builtinOrder: BuiltinToolId[];
+
+  /** Built-in tool IDs hidden by user */
+  disabledBuiltins: BuiltinToolId[];
+
+  /** Pinned tool IDs for Popup 2x2 Quick Launch (max 4) */
+  pinnedToolIds: string[];
+
+  /** User-defined custom tools (max 20) */
+  customTools: CustomToolEntry[];
+}
+
+/**
+ * Legacy v1.1.0 user preferences shape (for upgrade-safe migration & backwards compatibility)
+ */
+export interface UserPreferences {
+  /** Whether to open tool links in new tab (default: true) */
+  openInNewTab: boolean;
+
+  /** List of enabled tool order numbers (1-9) */
   enabledTools: number[];
 
   /** Custom tool order (optional, defaults to TOOLS array order 1-9) */
   toolOrder?: number[];
-}
-
-/**
- * Calculated menu position with coordinates
- */
-export interface MenuPosition {
-  /** Absolute top position in pixels */
-  top: number;
-
-  /** Absolute left position in pixels */
-  left: number;
-
-  /** Positioning strategy used */
-  position: 'bottom-right' | 'top-right';
-}
-
-/**
- * Tool with generated URL for current repository
- */
-export interface GeneratedToolLink {
-  /** Tool configuration */
-  tool: import('./config').ToolEntry;
-
-  /** Generated absolute URL */
-  url: string;
-
-  /** Whether this tool is enabled in user preferences */
-  enabled: boolean;
 }
 
 /**
@@ -98,62 +184,66 @@ export interface LogMessage {
 }
 
 /**
- * 文件上下文：从 GitHub URL 解析出的文件页面信息
- * File context parsed from GitHub URL for file pages
- * @example { owner: 'microsoft', repo: 'vscode', ref: 'main', filePath: 'src/index.ts', extension: 'ts', query: '?plain=1', hash: '#L20', currentUrl: '...' }
+ * Unified resolved tool view model for Popover & Toolbar Popup
  */
-export interface FileContext {
-  /** 仓库所有者（用户名或组织名） Repository owner (username or organization) */
-  owner: string;
+export interface ResolvedToolItem {
+  /** BuiltinToolId or CustomToolEntry.id */
+  id: string;
 
-  /** 仓库名称 Repository name */
-  repo: string;
+  /** Display name */
+  name: string;
 
-  /** Git 引用（分支/标签/commit hash） Git reference (branch/tag/commit) */
-  ref: string;
+  /** Full subtitle for rows & options */
+  subtitle: string;
 
-  /** 文件路径（相对于仓库根目录，保留 URL 编码） File path relative to repo root (URL-encoded) */
-  filePath: string;
+  /** Short subtitle for compact tiles */
+  compactSubtitle: string;
 
-  /** 文件扩展名（小写，不含点号） File extension (lowercase, without dot) */
-  extension: string;
+  /** Raw URL template */
+  urlTemplate: string;
 
-  /** URL 查询字符串（含 ?） URL query string (with ?) */
-  query: string | null;
+  /** UI group */
+  group: ToolGroup;
 
-  /** URL 哈希片段（含 #） URL hash fragment (with #) */
-  hash: string | null;
+  /** Whether this is a user-defined custom tool */
+  isCustom: boolean;
 
-  /** 完整 GitHub URL Full GitHub URL */
-  currentUrl: string;
-}
+  /** Whether available on the current page context */
+  available: boolean;
 
-/**
- * 工具状态：单个工具在特定文件上下文下的启用状态
- * Tool state: enabled/disabled status for a tool in specific file context
- */
-export interface ToolState {
-  /** 工具名称（唯一标识） Tool name (unique identifier) */
-  toolName: string;
-
-  /** 是否启用 Whether the tool is enabled */
-  enabled: boolean;
-
-  /** 生成的目标 URL（仅在 enabled=true 时有值） Generated target URL (only when enabled) */
+  /** Resolved safe target URL when available */
   url: string | null;
 
-  /** 禁用原因（仅在 enabled=false 时有值） Reason for being disabled (only when disabled) */
-  disabledReason: string | null;
+  /** Short badge when conditionally locked, e.g. '.ipynb only' or 'File path only' */
+  conditionBadge: string | null;
+
+  /** Human-readable tooltip explanation when locked */
+  disabledTooltip: string | null;
+
+  /** Short headline for tooltip when locked */
+  disabledTitle: string | null;
+
+  /** Dynamic subtitle when unlocked on file pages */
+  unlockedSubtitle: string | null;
+
+  /** Whether tool is conditional (requires file path or extensions) */
+  isConditional: boolean;
 }
 
 /**
- * 工具启用条件：声明式描述工具可用范围
- * Tool enable condition: declarative definition of tool availability
+ * Popup -> Content script message payload
  */
-export interface ToolEnableCondition {
-  /** 是否需要文件路径（区分文件页面 vs 仓库主页） Whether file path is required */
-  requiresFilePath?: boolean;
+export interface GetContextMessage {
+  type: 'GS_GET_CONTEXT';
+}
 
-  /** 支持的文件扩展名列表（小写，不含点号）；空数组表示支持所有扩展名 Supported file extensions (lowercase, no dot); empty = all */
-  fileExtensions?: string[];
+/**
+ * Content script -> Popup context response
+ */
+export interface PageContextResponse {
+  repoContext: RepositoryContext | null;
+  fileContext: FileContext | null;
+  branchOrRef: string | null;
+  resolvedTheme: ResolvedTheme;
+  toolStates: ResolvedToolItem[];
 }

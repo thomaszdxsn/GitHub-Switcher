@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TOOLS, type ToolEntry } from '../../src/lib/config';
 import type { FileContext, RepositoryContext } from '../../src/lib/types';
-import { generateToolUrl } from '../../src/lib/urlGenerator';
+import { encodeOnce, generateToolUrl } from '../../src/lib/urlGenerator';
 
 describe('generateToolUrl', () => {
   const mockContext: RepositoryContext = {
@@ -381,6 +381,51 @@ describe('generateToolUrl', () => {
 
       const result = generateToolUrl(tool, fileContext);
       expect(result).toBe('https://github.dev/owner/repo');
+    });
+
+    it('avoids double-encoding pre-encoded segments and merges query/hash component-wise (P1-03)', () => {
+      const fileContext: FileContext = {
+        owner: 'jupyter',
+        repo: 'notebook',
+        ref: 'feature/demo',
+        filePath: 'docs/Running%20Code.ipynb',
+        extension: 'ipynb',
+        query: '?plain=1&tab=preview',
+        hash: '#L42',
+        currentUrl:
+          'https://github.com/jupyter/notebook/blob/feature/demo/docs/Running%20Code.ipynb?plain=1&tab=preview#L42',
+      };
+
+      // Template already contains query params & hash — template wins on conflict, no ?? or ##
+      const withTemplateQuery: ToolEntry = {
+        name: 'Custom Query Tool',
+        urlTemplate:
+          'https://viewer.example.com/{owner}/{repo}/blob/{ref}/{filepath}?tab=custom&mode=raw#top',
+        order: 10,
+        iconPath: 'logo/custom.png',
+      };
+      const merged = generateToolUrl(withTemplateQuery, fileContext);
+      expect(merged).toBe(
+        'https://viewer.example.com/jupyter/notebook/blob/feature/demo/docs/Running%20Code.ipynb?tab=custom&mode=raw&plain=1#top'
+      );
+
+      // Hash-wrapper URLs like gitpod.io/#https://... stay intact
+      const gitpodTool: ToolEntry = {
+        name: 'Gitpod',
+        urlTemplate: 'https://gitpod.io/#https://github.com/{owner}/{repo}/blob/{ref}/{filepath}',
+        order: 11,
+        iconPath: 'logo/custom.png',
+      };
+      const gitpodUrl = generateToolUrl(gitpodTool, fileContext);
+      expect(gitpodUrl).toBe(
+        'https://gitpod.io/#https://github.com/jupyter/notebook/blob/feature/demo/docs/Running%20Code.ipynb'
+      );
+
+      // R2-P2-02: Non-BMP Unicode code points (emoji surrogate pairs) must never throw URIError
+      expect(encodeOnce('x😀y')).toBe('x%F0%9F%98%80y');
+      expect(encodeOnce('docs/🚀%20launch/README.md', { preserveSlashes: true })).toBe(
+        'docs/%F0%9F%9A%80%20launch/README.md'
+      );
     });
   });
 });

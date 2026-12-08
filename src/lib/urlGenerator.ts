@@ -1,52 +1,156 @@
 import type { ToolEntry } from './config';
-import type { FileContext, RepositoryContext } from './types';
+import type { CustomToolEntry, FileContext, RepositoryContext } from './types';
+import { isSafeHttpUrl } from './urlValidator';
 
 /**
- * Generates a tool URL by replacing placeholders with context values
- * 支持 {owner}, {repo}, {ref}, {filepath} 占位符，并保留查询参数和哈希
- * Supports {owner}, {repo}, {ref}, {filepath} placeholders, preserves query and hash
- *
- * @param tool - Tool configuration with URL template
- * @param context - Repository or file context
- * @returns Generated URL with placeholders replaced
- *
- * @example
- * // Repository context (basic)
- * const tool = { name: 'GitHub.dev', urlTemplate: 'https://github.dev/{owner}/{repo}', order: 1 };
- * const context = { owner: 'microsoft', repo: 'vscode', currentUrl: '...' };
- * generateToolUrl(tool, context); // 'https://github.dev/microsoft/vscode'
- *
- * @example
- * // File context (with ref and filepath)
- * const tool = { name: 'githistory', urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}', order: 9 };
- * const context = { owner: 'microsoft', repo: 'vscode', ref: 'main', filePath: 'README.md', ... };
- * generateToolUrl(tool, context); // 'https://github.githistory.xyz/microsoft/vscode/blob/main/README.md'
+ * Minimal shape accepted by generateToolUrl (supports both built-in and custom tools)
  */
-export function generateToolUrl(tool: ToolEntry, context: RepositoryContext | FileContext): string {
-  let url = tool.urlTemplate
-    .replace('{owner}', encodeURIComponent(context.owner))
-    .replace('{repo}', encodeURIComponent(context.repo));
+export type UrlTemplateTool = Pick<ToolEntry | CustomToolEntry, 'urlTemplate'>;
 
-  // 如果是文件上下文，替换 {ref} 和 {filepath}
-  // If file context, replace {ref} and {filepath} placeholders
-  if ('ref' in context && 'filePath' in context) {
-    // ref 需要编码（可能包含特殊字符）
-    // Encode ref (may contain special characters like branch names with slashes)
-    url = url.replace('{ref}', encodeURIComponent(context.ref));
+/**
+ * Encodes a URL segment/path exactly once:
+ * - Preserves already valid %XX percent-encoded sequences (prevents %20 -> %2520 or %2F -> %252F)
+ * - Encodes stray literal '%' as '%25'
+ * - Optionally preserves '/' path separators for multi-segment refs/file paths
+ */
+export function encodeOnce(value: string, options?: { preserveSlashes?: boolean }): string {
+  const preserveSlashes = options?.preserveSlashes ?? false;
+  let result = '';
 
-    // filePath 已经是 URL 编码形式，直接使用（不进行二次编码）
-    // filePath is already URL-encoded, use as-is (no double encoding)
-    url = url.replace('{filepath}', context.filePath);
-
-    // 附加查询参数和哈希（如果存在）
-    // Append query and hash if present
-    if (context.query) {
-      url += context.query;
+  for (let i = 0; i < value.length; ) {
+    const ch = value[i];
+    if (ch === '%' && /^[0-9A-Fa-f]{2}$/.test(value.slice(i + 1, i + 3))) {
+      result += value.slice(i, i + 3);
+      i += 3;
+      continue;
     }
-    if (context.hash) {
-      url += context.hash;
+    if (preserveSlashes && ch === '/') {
+      result += '/';
+      i += 1;
+      continue;
+    }
+    // Read full Unicode code point so non-BMP surrogate pairs (e.g. emoji) never split and throw URIError
+    const codePoint = value.codePointAt(i);
+    if (codePoint === undefined) {
+      i += 1;
+      continue;
+    }
+    const step = codePoint > 0xffff ? 2 : 1;
+    const grapheme = value.slice(i, i + step);
+    result += encodeURIComponent(grapheme);
+    i += step;
+  }
+
+  return result;
+}
+
+function replacePlaceholderContextAware(
+  template: string,
+  placeholder: string,
+  pathValue: string,
+  queryValue: string
+): string {
+  let out = '';
+  let idx = 0;
+  const queryStart = template.indexOf('?');
+  const hashStart = template.indexOf('#');
+
+  while (idx < template.length) {
+    const hit = template.indexOf(placeholder, idx);
+    if (hit === -1) {
+      out += template.slice(idx);
+      break;
+    }
+    out += template.slice(idx, hit);
+
+    // Determine whether this occurrence lies inside query string (before any #)
+    const inQuery = queryStart !== -1 && hit > queryStart && (hashStart === -1 || hit < hashStart);
+    out += inQuery ? queryValue : pathValue;
+    idx = hit + placeholder.length;
+  }
+
+  return out;
+}
+
+/**
+ * Generates a tool URL by replacing placeholders with context values.
+ * - Replaces all occurrences of {owner}, {repo}, {ref}, {filepath}
+ * - Prevents double-encoding of valid %XX sequences while encoding literal '%'
+ * - Merges file query & hash by URL component (preserving template query/fragment priority
+ *   and leaving embedded #https://... hash wrappers intact)
+ */
+export function generateToolUrl(
+  tool: UrlTemplateTool,
+  context: RepositoryContext | FileContext
+): string {
+  const template = tool.urlTemplate.trim();
+  const hasFilePlaceholders = template.includes('{ref}') || template.includes('{filepath}');
+  const isHashWrappedUrl = /#https?:\/\//i.test(template);
+
+  const encodedOwner = encodeOnce(context.owner, { preserveSlashes: false });
+  const encodedRepo = encodeOnce(context.repo, { preserveSlashes: false });
+
+  let url = replacePlaceholderContextAware(template, '{owner}', encodedOwner, encodedOwner);
+  url = replacePlaceholderContextAware(url, '{repo}', encodedRepo, encodedRepo);
+
+  if ('ref' in context && 'filePath' in context) {
+    const pathRef = encodeOnce(context.ref, { preserveSlashes: true });
+    const queryRef = encodeOnce(context.ref, { preserveSlashes: false });
+    const pathFile = encodeOnce(context.filePath, { preserveSlashes: true });
+    const queryFile = encodeOnce(context.filePath, { preserveSlashes: false });
+
+    url = replacePlaceholderContextAware(url, '{ref}', pathRef, queryRef);
+    url = replacePlaceholderContextAware(url, '{filepath}', pathFile, queryFile);
+
+    // Merge query & hash by WHATWG URL components only for file-aware templates
+    if (hasFilePlaceholders && (context.query || context.hash)) {
+      try {
+        const parsed = new URL(url);
+
+        // Preserve embedded hash-wrapped URLs (e.g. gitpod.io/#https://github.com/...)
+        if (!isHashWrappedUrl) {
+          if (context.query) {
+            const incoming = new URLSearchParams(
+              context.query.startsWith('?') ? context.query.slice(1) : context.query
+            );
+            const existingKeys = new Set(Array.from(parsed.searchParams.keys()));
+            for (const [k, v] of incoming.entries()) {
+              if (!existingKeys.has(k)) {
+                parsed.searchParams.append(k, v);
+              }
+            }
+          }
+
+          if (context.hash && !parsed.hash) {
+            parsed.hash = context.hash;
+          }
+
+          return parsed.href;
+        }
+      } catch {
+        // Fallback when custom URL isn't yet parseable (unit test edge cases)
+      }
     }
   }
 
   return url;
+}
+
+/**
+ * Generates a tool URL and enforces strict http/https safety before returning.
+ * Returns null if the template or resolved URL is unsafe.
+ */
+export function generateSafeToolUrl(
+  tool: UrlTemplateTool,
+  context: RepositoryContext | FileContext
+): string | null {
+  const url = generateToolUrl(tool, context);
+  if (!isSafeHttpUrl(url)) {
+    return null;
+  }
+  try {
+    return new URL(url).href;
+  } catch {
+    return null;
+  }
 }
