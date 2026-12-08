@@ -901,6 +901,8 @@ export class LauncherPopover {
   private triggerHostRef: HTMLElement | null = null;
   private openSessionId = 0;
   private activeOpenSessionId: number | null = null;
+  private quickAddSessionId = 0;
+  private activeQuickAddSessionId: number | null = null;
 
   public setCallbacks(callbacks: PopoverCallbacks): void {
     this.callbacks = callbacks;
@@ -927,6 +929,9 @@ export class LauncherPopover {
   ): void {
     const sessionId = ++this.openSessionId;
     this.activeOpenSessionId = sessionId;
+    this.quickAddSessionId += 1;
+    this.activeQuickAddSessionId = null;
+    this.quickAddDraftId = null;
     this.currentData = data;
     this.lastSignature = computeDataSignature(data);
     this.viewMode = 'list';
@@ -1007,6 +1012,8 @@ export class LauncherPopover {
   public hide(): void {
     this.openSessionId += 1;
     this.activeOpenSessionId = null;
+    this.quickAddSessionId += 1;
+    this.activeQuickAddSessionId = null;
     this.unbindGlobalListeners();
     if (this.host?.parentNode) {
       this.host.parentNode.removeChild(this.host);
@@ -1031,6 +1038,22 @@ export class LauncherPopover {
       return false;
     }
     return true;
+  }
+
+  private isQuickAddSessionStillActive(
+    capturedOpenSessionId: number,
+    capturedFormSessionId: number,
+    capturedDraftId: string,
+    capturedHref: string
+  ): boolean {
+    if (!this.isSessionStillActive(capturedOpenSessionId, capturedHref)) {
+      return false;
+    }
+    return (
+      this.viewMode === 'quick-add' &&
+      this.activeQuickAddSessionId === capturedFormSessionId &&
+      this.quickAddDraftId === capturedDraftId
+    );
   }
 
   private focusFirstInteractive(): void {
@@ -1362,6 +1385,7 @@ export class LauncherPopover {
     quickAddBtn?.addEventListener('click', () => {
       this.inlineNotice = null;
       this.quickAddDraftId = createCustomToolId();
+      this.activeQuickAddSessionId = ++this.quickAddSessionId;
       this.viewMode = 'quick-add';
       this.render();
       this.shadow?.querySelector<HTMLInputElement>('#gs-qa-name')?.focus();
@@ -1378,6 +1402,8 @@ export class LauncherPopover {
 
     const backBtn = this.shadow.querySelector<HTMLButtonElement>('[data-action="qa-back"]');
     backBtn?.addEventListener('click', () => {
+      this.quickAddSessionId += 1;
+      this.activeQuickAddSessionId = null;
       this.quickAddDraftId = null;
       this.viewMode = 'list';
       this.render();
@@ -1451,8 +1477,9 @@ export class LauncherPopover {
 
     saveBtn?.addEventListener('click', async () => {
       if (!nameInput || !templateInput || !previewBox || !this.currentData) return;
-      const capturedSessionId = this.activeOpenSessionId;
-      if (capturedSessionId === null) return;
+      const capturedOpenSessionId = this.activeOpenSessionId;
+      const capturedFormSessionId = this.activeQuickAddSessionId;
+      if (capturedOpenSessionId === null || capturedFormSessionId === null) return;
       const capturedHref = typeof window !== 'undefined' ? window.location.href : '';
       const capturedData = this.currentData;
 
@@ -1468,23 +1495,33 @@ export class LauncherPopover {
       if (!this.quickAddDraftId) {
         this.quickAddDraftId = createCustomToolId();
       }
-      const draftId = this.quickAddDraftId;
+      const capturedDraftId = this.quickAddDraftId;
       saveBtn.disabled = true;
       try {
         await addCustomTool({
-          id: draftId,
+          id: capturedDraftId,
           name,
           urlTemplate: rawTemplate,
           requiresFilePath: validation.usesFilePlaceholders,
           enabled: true,
         });
 
-        // Storage write succeeded. Before ANY post-save UI mutation, navigation, or close,
-        // verify this exact open session, popover instance, and route are still active (R5-P1-01).
-        if (!this.isSessionStillActive(capturedSessionId, capturedHref)) {
+        // Storage write succeeded. Before ANY post-save draft clearing, UI mutation, navigation,
+        // or popover close, verify this exact Popover session, Quick-Add form session, draftId,
+        // viewMode, and route are still active (R5-P1-01 / R6-P1-01).
+        if (
+          !this.isQuickAddSessionStillActive(
+            capturedOpenSessionId,
+            capturedFormSessionId,
+            capturedDraftId,
+            capturedHref
+          )
+        ) {
           return;
         }
 
+        this.quickAddSessionId += 1;
+        this.activeQuickAddSessionId = null;
         this.quickAddDraftId = null;
 
         const activeData = this.currentData || capturedData;
@@ -1510,7 +1547,14 @@ export class LauncherPopover {
           this.shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.focus();
         }
       } catch (err) {
-        if (!this.isSessionStillActive(capturedSessionId, capturedHref)) {
+        if (
+          !this.isQuickAddSessionStillActive(
+            capturedOpenSessionId,
+            capturedFormSessionId,
+            capturedDraftId,
+            capturedHref
+          )
+        ) {
           return;
         }
         previewBox.className = 'gs-preview-box gs-preview-box--error';

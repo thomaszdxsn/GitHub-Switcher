@@ -261,6 +261,58 @@ export class OptionsController {
     }
   }
 
+  /**
+   * Restores keyboard focus after a built-in or custom reorder re-render (success, conflict, or error)
+   * so focus never drops to document.body (R6-N-01).
+   */
+  private restoreMoveButtonFocus(
+    kind: 'builtin' | 'custom',
+    id: string,
+    direction: 'up' | 'down'
+  ): void {
+    const action = kind === 'builtin' ? 'move-builtin' : 'move-custom';
+    const idAttr = kind === 'builtin' ? 'data-builtin-id' : 'data-custom-id';
+    const items =
+      kind === 'builtin'
+        ? (this.preferences?.builtinOrder ?? [])
+        : (this.preferences?.customTools.map((t) => t.id) ?? []);
+
+    const idx = items.indexOf(id);
+    if (idx !== -1) {
+      const preferredDir =
+        (direction === 'up' && idx === 0) || (direction === 'down' && idx === items.length - 1)
+          ? direction === 'up'
+            ? 'down'
+            : 'up'
+          : direction;
+      const altDir = preferredDir === 'up' ? 'down' : 'up';
+      const preferredBtn = this.contentContainer.querySelector<HTMLButtonElement>(
+        `[data-action="${action}"][${idAttr}="${safeCssEscape(id)}"][data-dir="${preferredDir}"]:not([disabled])`
+      );
+      if (preferredBtn) {
+        preferredBtn.focus();
+        return;
+      }
+      const altBtn = this.contentContainer.querySelector<HTMLButtonElement>(
+        `[data-action="${action}"][${idAttr}="${safeCssEscape(id)}"][data-dir="${altDir}"]:not([disabled])`
+      );
+      if (altBtn) {
+        altBtn.focus();
+        return;
+      }
+    }
+
+    // Fallback when item was removed in another window or only 1 item remains in section
+    const fallbackBtn =
+      this.contentContainer.querySelector<HTMLButtonElement>(
+        `[data-action="${action}"]:not([disabled])`
+      ) ??
+      this.contentContainer.querySelector<HTMLButtonElement>(
+        kind === 'custom' ? '[data-action="open-add-form"]' : '[data-action="reset-builtins"]'
+      );
+    fallbackBtn?.focus();
+  }
+
   private destroySortables(): void {
     this.builtinSortable?.destroy();
     this.builtinSortable = null;
@@ -772,7 +824,7 @@ export class OptionsController {
       });
     });
 
-    // Keyboard Up/Down reordering for built-in tools via atomic SW move intent (R2-P1-02 / R4-P2-01)
+    // Keyboard Up/Down reordering for built-in tools via atomic SW move intent (R2-P1-02 / R4-P2-01 / R6-N-01)
     scope.querySelectorAll<HTMLButtonElement>('[data-action="move-builtin"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (!this.preferences) return;
@@ -794,6 +846,7 @@ export class OptionsController {
           );
           this.preferences = preferences;
           this.render();
+          this.restoreMoveButtonFocus('builtin', id, direction);
           if (conflict) {
             this.showToast(
               'Tool order was updated elsewhere — refreshed with the latest saved order.',
@@ -801,19 +854,6 @@ export class OptionsController {
             );
             return;
           }
-          const newIdx = this.preferences.builtinOrder.indexOf(id);
-          const preferredDir =
-            (direction === 'up' && newIdx === 0) ||
-            (direction === 'down' && newIdx === this.preferences.builtinOrder.length - 1)
-              ? direction === 'up'
-                ? 'down'
-                : 'up'
-              : direction;
-          this.contentContainer
-            .querySelector<HTMLButtonElement>(
-              `[data-action="move-builtin"][data-builtin-id="${safeCssEscape(id)}"][data-dir="${preferredDir}"]`
-            )
-            ?.focus();
           this.showToast(
             reconciled
               ? 'Synced with latest saved built-in tool order.'
@@ -821,6 +861,7 @@ export class OptionsController {
           );
         } catch (err) {
           await this.reloadCommittedPreferencesOnError();
+          this.restoreMoveButtonFocus('builtin', id, direction);
           this.showToast(
             err instanceof Error ? err.message : 'Failed to save tool order.',
             'error'
@@ -829,7 +870,7 @@ export class OptionsController {
       });
     });
 
-    // Keyboard Up/Down reordering for custom tools via atomic SW move intent (R2-P1-02 / R4-P2-01)
+    // Keyboard Up/Down reordering for custom tools via atomic SW move intent (R2-P1-02 / R4-P2-01 / R6-N-01)
     scope.querySelectorAll<HTMLButtonElement>('[data-action="move-custom"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (!this.preferences) return;
@@ -852,6 +893,7 @@ export class OptionsController {
           );
           this.preferences = preferences;
           this.render();
+          this.restoreMoveButtonFocus('custom', id, direction);
           if (conflict) {
             this.showToast(
               'Custom tool order was updated elsewhere — refreshed with the latest saved order.',
@@ -859,24 +901,12 @@ export class OptionsController {
             );
             return;
           }
-          const newIdx = this.preferences.customTools.findIndex((t) => t.id === id);
-          const preferredDir =
-            (direction === 'up' && newIdx === 0) ||
-            (direction === 'down' && newIdx === this.preferences.customTools.length - 1)
-              ? direction === 'up'
-                ? 'down'
-                : 'up'
-              : direction;
-          this.contentContainer
-            .querySelector<HTMLButtonElement>(
-              `[data-action="move-custom"][data-custom-id="${safeCssEscape(id)}"][data-dir="${preferredDir}"]`
-            )
-            ?.focus();
           this.showToast(
             reconciled ? 'Synced with latest saved custom tool order.' : 'Custom tool order saved.'
           );
         } catch (err) {
           await this.reloadCommittedPreferencesOnError();
+          this.restoreMoveButtonFocus('custom', id, direction);
           this.showToast(
             err instanceof Error ? err.message : 'Failed to save custom tool order.',
             'error'

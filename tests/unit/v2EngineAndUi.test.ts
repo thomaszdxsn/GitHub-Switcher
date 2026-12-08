@@ -633,6 +633,59 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         expect(staleOnClose).not.toHaveBeenCalled();
         expect(staleOnAdded).not.toHaveBeenCalled();
       }
+
+      // R6-P1-01: Same-Popover Back -> + Add Custom Tool new draft must NOT be cleared or launched by old Quick-Add
+      routeStillActive = true;
+      staleOnClose.mockClear();
+      staleOnAdded.mockClear();
+      openSpy.mockClear();
+      stalePop.show(
+        {
+          repoContext: repoCtx,
+          fileContext: null,
+          branchOrRef: 'canary',
+          theme: 'dark',
+          openInNewTab: true,
+          tools: resolveToolsForContext(prefsWithCustom, repoCtx, null),
+        },
+        makeRect(60, 1100),
+        'header-pill',
+        null
+      );
+      stalePop
+        .getShadowRoot()
+        ?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')
+        ?.click();
+      const qaShadow1 = stalePop.getShadowRoot();
+      const qaName1 = qaShadow1?.querySelector<HTMLInputElement>('#gs-qa-name');
+      const qaTpl1 = qaShadow1?.querySelector<HTMLInputElement>('#gs-qa-template');
+      const qaSave1 = qaShadow1?.querySelector<HTMLButtonElement>('#gs-qa-save');
+      if (qaName1 && qaTpl1 && qaSave1) {
+        qaName1.value = 'OldFormTool';
+        qaTpl1.value = 'https://old-form.example.com/{owner}/{repo}';
+        qaTpl1.dispatchEvent(new Event('input'));
+        qaSave1.click();
+        // Before old addCustomTool finishes, click Back -> re-open Quick-Add -> type newer unsaved draft!
+        qaShadow1?.querySelector<HTMLButtonElement>('[data-action="qa-back"]')?.click();
+        stalePop
+          .getShadowRoot()
+          ?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')
+          ?.click();
+        const qaShadow2 = stalePop.getShadowRoot();
+        const qaName2 = qaShadow2?.querySelector<HTMLInputElement>('#gs-qa-name');
+        if (qaName2) {
+          qaName2.value = 'Unsaved newer draft';
+        }
+        await new Promise((r) => setTimeout(r, 30));
+        expect(openSpy).not.toHaveBeenCalled();
+        expect(staleOnClose).not.toHaveBeenCalled();
+        expect(staleOnAdded).not.toHaveBeenCalled();
+        expect(stalePop.isOpen()).toBe(true);
+        expect(
+          stalePop.getShadowRoot()?.querySelector<HTMLInputElement>('#gs-qa-name')?.value
+        ).toBe('Unsaved newer draft');
+      }
+      stalePop.hide();
       openSpy.mockRestore();
 
       // Re-open original popover for Escape test below
@@ -1530,6 +1583,120 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         'open-add-custom'
       );
       expect(container.querySelector<HTMLElement>('.gs-popup-body')?.scrollTop).toBe(96);
+
+      ctrl.unmount();
+    });
+
+    it('restores keyboard focus to a valid control after built-in and custom reorder conflicts (R6-N-01)', async () => {
+      setupChromeSyncMock({
+        builtinOrder: [
+          'github-dev',
+          'deepwiki',
+          'codewiki',
+          'codesandbox',
+          'stackblitz',
+          'nbviewer',
+          'gitdiagram',
+          'gitingest',
+          'githistory',
+        ],
+        customTools: [
+          {
+            id: 'custom:c1',
+            name: 'Custom One',
+            urlTemplate: 'https://one.dev/{owner}/{repo}',
+            enabled: true,
+          },
+          {
+            id: 'custom:c2',
+            name: 'Custom Two',
+            urlTemplate: 'https://two.dev/{owner}/{repo}',
+            enabled: true,
+          },
+          {
+            id: 'custom:c3',
+            name: 'Custom Three',
+            urlTemplate: 'https://three.dev/{owner}/{repo}',
+            enabled: true,
+          },
+        ],
+      });
+
+      const root = document.createElement('div');
+      document.body.appendChild(root);
+      const ctrl = new OptionsController(root);
+      await ctrl.mount();
+
+      // 1. Built-in reorder conflict: mutate storage behind OptionsController's back so targetNeighborId moved away
+      await chrome.storage.sync.set({
+        builtinOrder: [
+          'codewiki',
+          'github-dev',
+          'codesandbox',
+          'deepwiki',
+          'stackblitz',
+          'nbviewer',
+          'gitdiagram',
+          'gitingest',
+          'githistory',
+        ],
+      });
+      const builtinBtn = root.querySelector<HTMLButtonElement>(
+        '[data-action="move-builtin"][data-builtin-id="github-dev"][data-dir="down"]'
+      );
+      builtinBtn?.focus();
+      builtinBtn?.click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(root.querySelector('#gs-opt-toast')?.textContent).toContain('updated elsewhere');
+      expect(document.activeElement?.tagName).toBe('BUTTON');
+      expect((document.activeElement as HTMLElement)?.dataset.builtinId).toBe('github-dev');
+
+      // 2. Custom reorder conflict: move custom:c2 away behind UI's back
+      await chrome.storage.sync.set({
+        customTools: [
+          {
+            id: 'custom:c1',
+            name: 'Custom One',
+            urlTemplate: 'https://one.dev/{owner}/{repo}',
+            enabled: true,
+          },
+          {
+            id: 'custom:c3',
+            name: 'Custom Three',
+            urlTemplate: 'https://three.dev/{owner}/{repo}',
+            enabled: true,
+          },
+          {
+            id: 'custom:c2',
+            name: 'Custom Two',
+            urlTemplate: 'https://two.dev/{owner}/{repo}',
+            enabled: true,
+          },
+        ],
+      });
+      const customBtn = root.querySelector<HTMLButtonElement>(
+        '[data-action="move-custom"][data-custom-id="custom:c1"][data-dir="down"]'
+      );
+      customBtn?.focus();
+      customBtn?.click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(root.querySelector('#gs-opt-toast')?.textContent).toContain('updated elsewhere');
+      expect(document.activeElement?.tagName).toBe('BUTTON');
+      expect((document.activeElement as HTMLElement)?.dataset.customId).toBe('custom:c1');
+
+      // 3. Deleted custom tool conflict: remove custom:c1 in storage behind UI's back -> focus falls back to a valid button
+      await chrome.storage.sync.set({ customTools: [] });
+      const deletedBtn = root.querySelector<HTMLButtonElement>(
+        '[data-action="move-custom"][data-custom-id="custom:c1"][data-dir="down"]'
+      );
+      deletedBtn?.focus();
+      deletedBtn?.click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(document.activeElement?.tagName).toBe('BUTTON');
+      expect((document.activeElement as HTMLElement)?.dataset.action).toBe('open-add-form');
 
       ctrl.unmount();
     });
