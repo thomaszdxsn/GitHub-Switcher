@@ -557,5 +557,25 @@ describe('detectGithub', () => {
         parseGitHubFileUrl(`https://github.com/owner/${longRepo}/blob/main/file.ts`)
       ).toBeNull();
     });
+    it('disambiguates multi-segment branch names using knownRef and react-app.embeddedData (P1-03)', () => {
+      const url = 'https://github.com/acme/project/blob/feature/demo/src/app/index.ts?plain=1#L10';
+      const parsed = parseGitHubFileUrl(url, 'feature/demo');
+      expect(parsed).toEqual({
+        owner: 'acme',
+        repo: 'project',
+        ref: 'feature/demo',
+        filePath: 'src/app/index.ts',
+        extension: 'ts',
+        query: '?plain=1',
+        hash: '#L10',
+        currentUrl: url,
+      });
+
+      // Branch name containing # or spaces
+      const hashRefUrl = 'https://github.com/acme/project/blob/release%2F1.0/README.md';
+      const parsedEncoded = parseGitHubFileUrl(hashRefUrl, 'release/1.0');
+      expect(parsedEncoded?.ref).toBe('release%2F1.0');
+      expect(parsedEncoded?.filePath).toBe('README.md');
+    });
   });
 });

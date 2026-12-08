@@ -1,17 +1,24 @@
 /**
  * Chrome Toolbar Popup Entry Point (340px)
- * Zero-permission active tab detection via chrome.tabs.query + chrome.tabs.sendMessage.
+ * - Zero-permission active tab detection via chrome.tabs.query + chrome.tabs.sendMessage
+ * - Bounded deadlines so Popup never hangs blank when a sender fails to respond (P2-01)
+ * - Live bidirectional chrome.storage.onChanged subscription (P1-05)
+ * - Explicit error banner without swallowing Promise or Chrome API failures (P2-01)
  */
 
 import { loadPreferencesV2, updatePreferencesV2 } from './lib/storage';
 import { prefersDarkSystemTheme } from './lib/theme';
+import { resolveToolsForContext } from './lib/toolStateManager';
 import type { PageContextResponse, ResolvedTheme, UserPreferencesV2 } from './lib/types';
 import { mountPopupView } from './popup/popupView';
 import './popup/styles/popup.css';
 
+const CONTEXT_QUERY_TIMEOUT_MS = 600;
+
 let activeTabId: number | null = null;
 let currentPreferences: UserPreferencesV2 | null = null;
 let currentContext: PageContextResponse | null = null;
+let currentError: string | null = null;
 let rootEl: HTMLElement | null = null;
 
 function resolveFallbackTheme(prefs: UserPreferencesV2): ResolvedTheme {
@@ -20,61 +27,138 @@ function resolveFallbackTheme(prefs: UserPreferencesV2): ResolvedTheme {
   return prefersDarkSystemTheme() ? 'dark' : 'light';
 }
 
-function queryActiveTabId(): Promise<number | null> {
+export function queryActiveTabId(timeoutMs = CONTEXT_QUERY_TIMEOUT_MS): Promise<number | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+
+    const timer = setTimeout(() => finish(null), timeoutMs);
+
     try {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (chrome.runtime.lastError || !tabs || tabs.length === 0) {
-          resolve(null);
+        const lastError = chrome.runtime.lastError;
+        if (lastError || !tabs || tabs.length === 0) {
+          finish(null);
           return;
         }
-        resolve(tabs[0].id ?? null);
+        finish(tabs[0].id ?? null);
       });
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
 
-function requestTabContext(tabId: number): Promise<PageContextResponse | null> {
+export function requestTabContext(
+  tabId: number,
+  timeoutMs = CONTEXT_QUERY_TIMEOUT_MS
+): Promise<PageContextResponse | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: PageContextResponse | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+
+    const timer = setTimeout(() => finish(null), timeoutMs);
+
     try {
       chrome.tabs.sendMessage(tabId, { type: 'GS_GET_CONTEXT' }, (response) => {
-        // Silently swallow connection errors on non-GitHub / chrome:// / new-tab pages
-        if (chrome.runtime.lastError || !response) {
-          resolve(null);
+        // Always consume runtime.lastError even on late callbacks after timeout
+        const lastError = chrome.runtime.lastError;
+        if (lastError || !response) {
+          finish(null);
           return;
         }
-        resolve(response as PageContextResponse);
+        finish(response as PageContextResponse);
       });
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
 
-function openOptions(focusCustomForm = false): void {
-  if (focusCustomForm) {
-    const url = chrome.runtime.getURL('options.html#add-custom');
-    chrome.tabs.create({ url });
-    window.close();
-    return;
-  }
-
-  chrome.runtime.openOptionsPage(() => {
-    void chrome.runtime.lastError;
-    window.close();
+function openTabSafe(url: string, openInNewTab: boolean, tabId: number | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    try {
+      if (openInNewTab || tabId === null) {
+        chrome.tabs.create({ url }, () => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          resolve();
+        });
+      } else {
+        chrome.tabs.update(tabId, { url }, () => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          resolve();
+        });
+      }
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('Failed to navigate tab.'));
+    }
   });
 }
 
-function launchToolUrl(url: string): void {
-  const openInNewTab = currentPreferences?.openInNewTab ?? true;
-  if (openInNewTab || activeTabId === null) {
-    chrome.tabs.create({ url });
-  } else {
-    chrome.tabs.update(activeTabId, { url });
+async function openOptions(focusCustomForm = false): Promise<void> {
+  currentError = null;
+  try {
+    if (focusCustomForm) {
+      const url = chrome.runtime.getURL('options.html#add-custom');
+      await openTabSafe(url, true, null);
+      window.close();
+      return;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      chrome.runtime.openOptionsPage(() => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+        resolve();
+      });
+    });
+    window.close();
+  } catch (err) {
+    currentError = err instanceof Error ? err.message : 'Unable to open Settings.';
+    renderCurrentState();
   }
-  window.close();
+}
+
+async function launchToolUrl(url: string): Promise<void> {
+  currentError = null;
+  const openInNewTab = currentPreferences?.openInNewTab ?? true;
+  try {
+    await openTabSafe(url, openInNewTab, activeTabId);
+    window.close();
+  } catch (err) {
+    currentError = err instanceof Error ? err.message : 'Unable to launch tool URL.';
+    renderCurrentState();
+  }
+}
+
+function recomputeContextTools(prefs: UserPreferencesV2): void {
+  if (!currentContext?.repoContext) return;
+  currentContext = {
+    ...currentContext,
+    toolStates: resolveToolsForContext(
+      prefs,
+      currentContext.repoContext,
+      currentContext.fileContext
+    ),
+  };
 }
 
 function renderCurrentState(): void {
@@ -91,23 +175,52 @@ function renderCurrentState(): void {
       preferences: currentPreferences,
       context: currentContext,
       theme,
+      errorMessage: currentError,
     },
     {
-      onLaunchTool: launchToolUrl,
-      onToggleNewTab: async (openInNewTab) => {
-        currentPreferences = await updatePreferencesV2({ openInNewTab });
-        renderCurrentState();
+      onLaunchTool: (url) => {
+        void launchToolUrl(url);
       },
-      onOpenOptions: openOptions,
-      onOpenGitHub: () => {
-        chrome.tabs.create({ url: 'https://github.com' });
-        window.close();
+      onToggleNewTab: async (openInNewTab) => {
+        currentError = null;
+        try {
+          currentPreferences = await updatePreferencesV2({ openInNewTab });
+          renderCurrentState();
+        } catch (err) {
+          currentError = err instanceof Error ? err.message : 'Failed to save tab preference.';
+          renderCurrentState();
+        }
+      },
+      onOpenOptions: (focusCustomForm) => {
+        void openOptions(focusCustomForm);
+      },
+      onOpenGitHub: async () => {
+        currentError = null;
+        try {
+          await openTabSafe('https://github.com', true, null);
+          window.close();
+        } catch (err) {
+          currentError = err instanceof Error ? err.message : 'Unable to open github.com.';
+          renderCurrentState();
+        }
       },
     }
   );
 }
 
-async function initPopup(): Promise<void> {
+const handleStorageChange = (
+  _changes: { [key: string]: chrome.storage.StorageChange },
+  areaName: string
+): void => {
+  if (areaName !== 'sync') return;
+  void loadPreferencesV2().then(({ preferences }) => {
+    currentPreferences = preferences;
+    recomputeContextTools(preferences);
+    renderCurrentState();
+  });
+};
+
+export async function initPopup(): Promise<void> {
   document.title = 'GitHub Switcher';
   rootEl = document.getElementById('__github-switcher-popup-root');
   if (!rootEl) {
@@ -120,20 +233,41 @@ async function initPopup(): Promise<void> {
   const { preferences } = await loadPreferencesV2();
   currentPreferences = preferences;
 
-  activeTabId = await queryActiveTabId();
-  if (activeTabId !== null) {
-    currentContext = await requestTabContext(activeTabId);
+  // Render immediately so Popup is never stuck blank while querying active tab (P2-01)
+  renderCurrentState();
+
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
+    chrome.storage.onChanged.addListener(handleStorageChange);
+    window.addEventListener(
+      'beforeunload',
+      () => {
+        chrome.storage.onChanged.removeListener(handleStorageChange);
+      },
+      { once: true }
+    );
   }
 
-  renderCurrentState();
+  activeTabId = await queryActiveTabId();
+  if (activeTabId !== null) {
+    const response = await requestTabContext(activeTabId);
+    if (response) {
+      currentContext = response;
+      if (currentPreferences) {
+        recomputeContextTools(currentPreferences);
+      }
+      renderCurrentState();
+    }
+  }
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => {
+if (typeof document !== 'undefined' && !/jsdom/i.test(navigator?.userAgent || '')) {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      void initPopup();
+    });
+  } else {
     void initPopup();
-  });
-} else {
-  void initPopup();
+  }
 }
 
 export default function PopupPage() {

@@ -1,9 +1,11 @@
 /**
  * RepoTrigger component
- * Renders either:
- * 1. Native GitHub Primer 32px Action Pill ("Switch ▾") inside ul.pagehead-actions
- * 2. Clean 32px Edge Capsule fallback (when selected in Options, viewport < 768px, or header anchor timeout)
- * Uses Shadow DOM for style isolation against GitHub page CSS.
+ * Mounts either:
+ * 1. Native GitHub Primer 32px Action Pill ("Switch ▾") inside:
+ *    - Live GitHub React repo header: ul[data-testid="repo-header-actions"]
+ *    - Classic GitHub repo header: ul.pagehead-actions
+ *    - Live GitHub React blob file header: right action bar beside more-file-actions button
+ * 2. Clean 32x32 Edge Capsule fallback anchored on the right edge (never occludes left file tree)
  */
 
 import { getBrandIconSvg, UI_ICONS } from '@/lib/icons';
@@ -11,6 +13,10 @@ import type { ResolvedTheme, TriggerPlacement } from '@/lib/types';
 
 const HEADER_WAIT_TIMEOUT_MS = 500;
 const MIN_HEADER_VIEWPORT_WIDTH = 768;
+
+type HeaderAnchorMatch =
+  | { kind: 'list'; list: HTMLUListElement }
+  | { kind: 'blob-bar'; parent: HTMLElement; beforeEl: HTMLElement };
 
 const TRIGGER_STYLES = `
   :host {
@@ -44,9 +50,10 @@ const TRIGGER_STYLES = `
     transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
   }
 
+  /* Exact 32x32 Edge Capsule matching A06 spec */
   .gs-trigger--edge {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
     padding: 0;
     border-radius: 8px;
   }
@@ -59,7 +66,7 @@ const TRIGGER_STYLES = `
   .gs-caret {
     display: inline-flex;
     align-items: center;
-    opacity: 0.78;
+    opacity: 0.82;
     margin-left: -2px;
     transition: transform 140ms ease;
   }
@@ -78,7 +85,7 @@ const TRIGGER_STYLES = `
 
   :host([data-theme="dark"]) .gs-trigger--edge {
     background: #161B22;
-    box-shadow: 0 6px 18px rgba(1, 4, 9, 0.48), 0 0 0 1px rgba(48, 54, 61, 0.4);
+    box-shadow: 0 6px 18px rgba(1, 4, 9, 0.5), 0 0 0 1px rgba(48, 54, 61, 0.5);
   }
 
   :host([data-theme="dark"]) .gs-trigger:hover {
@@ -108,7 +115,7 @@ const TRIGGER_STYLES = `
 
   :host([data-theme="light"]) .gs-trigger--edge {
     background: #FFFFFF;
-    box-shadow: 0 6px 18px rgba(31, 35, 40, 0.14), 0 0 0 1px rgba(208, 215, 222, 0.5);
+    box-shadow: 0 6px 18px rgba(31, 35, 40, 0.16), 0 0 0 1px rgba(208, 215, 222, 0.6);
   }
 
   :host([data-theme="light"]) .gs-trigger:hover {
@@ -129,23 +136,86 @@ const TRIGGER_STYLES = `
   }
 `;
 
+function isElementVisible(el: HTMLElement): boolean {
+  if (el.hidden) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false;
+    }
+  }
+  const rect = el.getBoundingClientRect();
+  // In jsdom all rects are 0x0; in real browsers zero-area means hidden/collapsed
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) {
+    return true;
+  }
+  return rect.width > 0 && rect.height > 0;
+}
+
+/**
+ * Finds the best native GitHub header anchor across modern React repo headers,
+ * classic repo headers, and React /blob/ file headers.
+ */
+export function findHeaderAnchor(doc: Document = document): HeaderAnchorMatch | null {
+  // 1. Modern GitHub production repo header (verified on live github.com/vercel/next.js)
+  const modernActions = doc.querySelector<HTMLUListElement>(
+    'ul[data-testid="repo-header-actions"]'
+  );
+  if (modernActions && isElementVisible(modernActions)) {
+    return { kind: 'list', list: modernActions };
+  }
+
+  // 2. Classic GitHub repo header
+  const classicActions = doc.querySelector<HTMLUListElement>('ul.pagehead-actions');
+  if (classicActions && isElementVisible(classicActions)) {
+    return { kind: 'list', list: classicActions };
+  }
+
+  // 3. Modern GitHub React /blob/ file page right-aligned action bar (verified on live .ipynb)
+  const blobCandidates = doc.querySelectorAll<HTMLElement>(
+    'button[data-testid="more-file-actions-button-nav-menu-wide"], button[data-testid="more-file-actions-button"]'
+  );
+  for (const btn of Array.from(blobCandidates)) {
+    if (btn.parentElement && isElementVisible(btn)) {
+      return { kind: 'blob-bar', parent: btn.parentElement, beforeEl: btn };
+    }
+  }
+
+  return null;
+}
+
 export class RepoTrigger {
   private wrapper: HTMLElement | null = null;
   private host: HTMLSpanElement | null = null;
   private button: HTMLButtonElement | null = null;
   private onToggleCallback: (() => void) | null = null;
+  private onRemountCallback:
+    | ((host: HTMLElement | null, placement: TriggerPlacement) => void)
+    | null = null;
   private activePlacement: TriggerPlacement = 'header-pill';
   private preferredPlacement: TriggerPlacement = 'header-pill';
   private theme: ResolvedTheme = 'dark';
   private expanded = false;
   private mountVersion = 0;
+  private pendingObserver: MutationObserver | null = null;
+  private pendingTimer: ReturnType<typeof setTimeout> | null = null;
 
   public onToggle(callback: () => void): void {
     this.onToggleCallback = callback;
   }
 
+  public onRemount(
+    callback: (host: HTMLElement | null, placement: TriggerPlacement) => void
+  ): void {
+    this.onRemountCallback = callback;
+  }
+
   public getActivePlacement(): TriggerPlacement {
     return this.activePlacement;
+  }
+
+  public getPreferredPlacement(): TriggerPlacement {
+    return this.preferredPlacement;
   }
 
   public getAnchorRect(): DOMRect | null {
@@ -179,13 +249,28 @@ export class RepoTrigger {
   }
 
   /**
+   * Returns true if trigger is currently in edge fallback even though user prefers header-pill
+   * and a native header anchor is now available at current viewport width.
+   */
+  public canUpgradeToHeader(): boolean {
+    if (this.preferredPlacement !== 'header-pill' || this.activePlacement === 'header-pill') {
+      return false;
+    }
+    if (typeof window !== 'undefined' && window.innerWidth < MIN_HEADER_VIEWPORT_WIDTH) {
+      return false;
+    }
+    return findHeaderAnchor() !== null;
+  }
+
+  /**
    * Mounts the trigger according to user placement preference, viewport width,
-   * and availability of GitHub's ul.pagehead-actions anchor (500ms fallback).
+   * and availability of native GitHub header anchors (500ms fallback to right-edge capsule).
    */
   public async mount(placement: TriggerPlacement, theme: ResolvedTheme): Promise<TriggerPlacement> {
     const version = ++this.mountVersion;
     this.preferredPlacement = placement;
     this.theme = theme;
+    this.cancelPendingWait();
     this.unmountDomOnly();
 
     const shouldTryHeader =
@@ -193,12 +278,13 @@ export class RepoTrigger {
       (typeof window === 'undefined' || window.innerWidth >= MIN_HEADER_VIEWPORT_WIDTH);
 
     if (shouldTryHeader) {
-      const headerList = await this.waitForPageheadActions(HEADER_WAIT_TIMEOUT_MS);
+      const anchor = await this.waitForHeaderAnchor(HEADER_WAIT_TIMEOUT_MS);
       if (version !== this.mountVersion) {
         return this.activePlacement;
       }
-      if (headerList) {
-        this.mountInHeader(headerList);
+      if (anchor) {
+        this.mountInHeader(anchor);
+        this.onRemountCallback?.(this.host, 'header-pill');
         return 'header-pill';
       }
     }
@@ -208,30 +294,44 @@ export class RepoTrigger {
     }
 
     this.mountEdgeCapsule();
+    this.onRemountCallback?.(this.host, 'edge-capsule');
     return 'edge-capsule';
   }
 
   /**
-   * Re-evaluates responsive fallback on viewport resize (e.g., < 768px -> Edge Capsule)
+   * Re-evaluates responsive fallback on viewport resize (< 768px <-> >= 768px)
    */
-  public async handleViewportResize(): Promise<void> {
+  public async handleViewportResize(): Promise<boolean> {
     if (this.preferredPlacement !== 'header-pill') {
-      return;
+      return false;
     }
     const narrow = window.innerWidth < MIN_HEADER_VIEWPORT_WIDTH;
     if (narrow && this.activePlacement === 'header-pill') {
       await this.mount('header-pill', this.theme);
-    } else if (!narrow && this.activePlacement === 'edge-capsule') {
-      const headerList = document.querySelector<HTMLUListElement>('ul.pagehead-actions');
-      if (headerList) {
-        await this.mount('header-pill', this.theme);
-      }
+      return true;
     }
+    if (!narrow && this.activePlacement === 'edge-capsule' && findHeaderAnchor()) {
+      await this.mount('header-pill', this.theme);
+      return true;
+    }
+    return false;
   }
 
   public unmount(): void {
     this.mountVersion += 1;
+    this.cancelPendingWait();
     this.unmountDomOnly();
+  }
+
+  private cancelPendingWait(): void {
+    if (this.pendingObserver) {
+      this.pendingObserver.disconnect();
+      this.pendingObserver = null;
+    }
+    if (this.pendingTimer) {
+      clearTimeout(this.pendingTimer);
+      this.pendingTimer = null;
+    }
   }
 
   private unmountDomOnly(): void {
@@ -243,77 +343,84 @@ export class RepoTrigger {
     this.button = null;
   }
 
-  private waitForPageheadActions(timeoutMs: number): Promise<HTMLUListElement | null> {
-    const existing = document.querySelector<HTMLUListElement>('ul.pagehead-actions');
+  private waitForHeaderAnchor(timeoutMs: number): Promise<HeaderAnchorMatch | null> {
+    const existing = findHeaderAnchor();
     if (existing) {
       return Promise.resolve(existing);
     }
 
     return new Promise((resolve) => {
       let settled = false;
-      const finish = (el: HTMLUListElement | null): void => {
+      const finish = (anchor: HeaderAnchorMatch | null): void => {
         if (settled) return;
         settled = true;
-        observer?.disconnect();
-        clearTimeout(timer);
-        resolve(el);
+        this.cancelPendingWait();
+        resolve(anchor);
       };
 
-      const observer =
-        typeof MutationObserver !== 'undefined'
-          ? new MutationObserver(() => {
-              const found = document.querySelector<HTMLUListElement>('ul.pagehead-actions');
-              if (found) {
-                finish(found);
-              }
-            })
-          : null;
-
-      if (observer && document.body) {
-        observer.observe(document.body, { childList: true, subtree: true });
+      if (typeof MutationObserver !== 'undefined' && document.body) {
+        this.pendingObserver = new MutationObserver(() => {
+          const found = findHeaderAnchor();
+          if (found) {
+            finish(found);
+          }
+        });
+        this.pendingObserver.observe(document.body, { childList: true, subtree: true });
       }
 
-      const timer = setTimeout(() => {
-        finish(document.querySelector<HTMLUListElement>('ul.pagehead-actions'));
+      this.pendingTimer = setTimeout(() => {
+        finish(findHeaderAnchor());
       }, timeoutMs);
     });
   }
 
-  private mountInHeader(pageheadActions: HTMLUListElement): void {
-    // Clean any stale node left behind by GitHub Turbo morphing
-    const existing = pageheadActions.querySelector('[data-gs-trigger="header-pill"]');
-    if (existing) {
-      existing.remove();
+  private mountInHeader(anchor: HeaderAnchorMatch): void {
+    // Remove any stale trigger nodes left behind by GitHub Turbo/React reconciliation
+    for (const node of document.querySelectorAll(
+      '[data-gs-trigger="header-pill"], [data-gs-trigger="edge-capsule"]'
+    )) {
+      node.remove();
     }
 
-    const li = document.createElement('li');
-    li.setAttribute('data-gs-trigger', 'header-pill');
-    li.style.display = 'inline-flex';
-    li.style.alignItems = 'center';
-    li.style.listStyle = 'none';
-
     const { host, button } = this.createShadowTrigger('header-pill');
-    li.appendChild(host);
-    pageheadActions.prepend(li);
 
-    this.wrapper = li;
+    if (anchor.kind === 'list') {
+      const li = document.createElement('li');
+      li.setAttribute('data-gs-trigger', 'header-pill');
+      li.style.display = 'inline-flex';
+      li.style.alignItems = 'center';
+      li.style.listStyle = 'none';
+      li.appendChild(host);
+      anchor.list.prepend(li);
+      this.wrapper = li;
+    } else {
+      const slot = document.createElement('div');
+      slot.setAttribute('data-gs-trigger', 'header-pill');
+      slot.style.display = 'inline-flex';
+      slot.style.alignItems = 'center';
+      slot.appendChild(host);
+      anchor.parent.insertBefore(slot, anchor.beforeEl);
+      this.wrapper = slot;
+    }
+
     this.host = host;
     this.button = button;
     this.activePlacement = 'header-pill';
   }
 
   private mountEdgeCapsule(): void {
-    const existing = document.querySelector('[data-gs-trigger="edge-capsule"]');
-    if (existing) {
-      existing.remove();
+    for (const node of document.querySelectorAll(
+      '[data-gs-trigger="header-pill"], [data-gs-trigger="edge-capsule"]'
+    )) {
+      node.remove();
     }
 
     const container = document.createElement('div');
     container.setAttribute('data-gs-trigger', 'edge-capsule');
+    // Right-edge upper anchor keeps left file tree & center code 100% unobstructed
     container.style.position = 'fixed';
-    container.style.left = '12px';
-    container.style.top = '50%';
-    container.style.transform = 'translateY(-50%)';
+    container.style.right = '12px';
+    container.style.top = '116px';
     container.style.zIndex = '2147482900';
 
     const { host, button } = this.createShadowTrigger('edge-capsule');
@@ -351,7 +458,7 @@ export class RepoTrigger {
     if (mode === 'header-pill') {
       button.innerHTML = `${getBrandIconSvg(16)}<span>Switch</span><span class="gs-caret">${UI_ICONS.caretDown}</span>`;
     } else {
-      button.innerHTML = getBrandIconSvg(18);
+      button.innerHTML = getBrandIconSvg(16);
     }
 
     button.addEventListener('click', (e) => {

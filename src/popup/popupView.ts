@@ -1,10 +1,12 @@
 /**
  * Popup View Renderer & State Controller
- * Pure DOM rendering separated from browser entry bootstrap for high testability.
+ * - Distinct QUICK LAUNCH · PINNED vs QUICK LAUNCH · SUGGESTED headers (P2-05)
+ * - Explicit condition / Ready badges on pinned conditional tiles (P2-05)
+ * - Inline error banner for failed storage/navigation operations (P2-01)
  */
 
 import { getBrandIconSvg, getToolIconSvg, UI_ICONS } from '@/lib/icons';
-import { getPinnedTools } from '@/lib/toolStateManager';
+import { resolvePopupQuickLaunch } from '@/lib/toolStateManager';
 import type {
   FileContext,
   PageContextResponse,
@@ -17,6 +19,7 @@ export interface PopupViewState {
   preferences: UserPreferencesV2;
   context: PageContextResponse | null;
   theme: ResolvedTheme;
+  errorMessage?: string | null;
 }
 
 export interface PopupViewHandlers {
@@ -50,27 +53,28 @@ function formatFilePathPill(fileContext: FileContext): string {
 }
 
 export function renderPopupHtml(state: PopupViewState): string {
-  const { preferences, context, theme } = state;
+  const { preferences, context, theme, errorMessage } = state;
 
   if (context?.repoContext) {
-    return renderRepoDetectedHtml(preferences, context, theme);
+    return renderRepoDetectedHtml(preferences, context, theme, errorMessage ?? null);
   }
 
-  return renderEmptyStateHtml(preferences, theme);
+  return renderEmptyStateHtml(preferences, theme, errorMessage ?? null);
 }
 
 function renderRepoDetectedHtml(
   preferences: UserPreferencesV2,
   context: PageContextResponse,
-  theme: ResolvedTheme
+  theme: ResolvedTheme,
+  errorMessage: string | null
 ): string {
   const repo = context.repoContext;
   if (!repo) return '';
 
   const tools = context.toolStates;
-  const pinned = getPinnedTools(tools, preferences.pinnedToolIds);
-  const pinnedIds = new Set(pinned.map((t) => t.id));
-  const remaining = tools.filter((t) => !pinnedIds.has(t.id));
+  const quickLaunch = resolvePopupQuickLaunch(tools, preferences.pinnedToolIds);
+  const quickIds = new Set(quickLaunch.items.map((t) => t.id));
+  const remaining = tools.filter((t) => !quickIds.has(t.id));
 
   const subPill = context.fileContext
     ? `<div class="gs-file-pill" title="${escapeHtml(`${context.fileContext.ref}/${context.fileContext.filePath}`)}">${escapeHtml(formatFilePathPill(context.fileContext))}</div>`
@@ -78,16 +82,36 @@ function renderRepoDetectedHtml(
       ? `<div class="gs-branch-pill">${escapeHtml(context.branchOrRef)}</div>`
       : '';
 
-  const pinnedMarkup = pinned
+  const quickLabel =
+    quickLaunch.mode === 'pinned' ? 'QUICK LAUNCH · PINNED' : 'QUICK LAUNCH · SUGGESTED';
+
+  const pinnedMarkup = quickLaunch.items
     .map((tool) => {
       const iconSvg = getToolIconSvg(tool.id, { disabled: !tool.available, theme, size: 20 });
-      const disabledAttr = !tool.available || !tool.url ? ' disabled' : '';
-      const urlAttr = tool.url ? ` data-launch-url="${escapeHtml(tool.url)}"` : '';
-      return `<button type="button" class="gs-pinned-card"${urlAttr}${disabledAttr} title="${escapeHtml(tool.url || tool.disabledTooltip || tool.name)}">
+      const isDisabled = !tool.available || !tool.url;
+      const isUnlockedConditional = tool.isConditional && tool.available;
+      const urlAttr = !isDisabled && tool.url ? ` data-launch-url="${escapeHtml(tool.url)}"` : '';
+
+      const cardClasses = [
+        'gs-pinned-card',
+        isUnlockedConditional ? 'gs-pinned-card--unlocked' : '',
+        isDisabled ? 'gs-pinned-card--disabled' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      let badgeHtml = '';
+      if (isDisabled && tool.conditionBadge) {
+        badgeHtml = `<span class="gs-pill gs-pill--condition gs-pinned-badge">${escapeHtml(tool.conditionBadge)}</span>`;
+      } else if (isUnlockedConditional) {
+        badgeHtml = '<span class="gs-pill gs-pill--ready gs-pinned-badge">Ready</span>';
+      }
+
+      return `<button type="button" class="${cardClasses}"${urlAttr}${isDisabled ? ' disabled' : ''} title="${escapeHtml(tool.url || tool.disabledTooltip || tool.name)}">
         <span>${iconSvg}</span>
         <span class="gs-pinned-meta">
           <span class="gs-pinned-name">${escapeHtml(tool.name)}</span>
-          <span class="gs-pinned-sub">${escapeHtml(tool.compactSubtitle)}</span>
+          ${badgeHtml || `<span class="gs-pinned-sub">${escapeHtml(tool.compactSubtitle)}</span>`}
         </span>
       </button>`;
     })
@@ -106,7 +130,9 @@ function renderRepoDetectedHtml(
       .filter(Boolean)
       .join(' ');
 
-    const subtitle = tool.unlockedSubtitle || tool.subtitle;
+    const subtitle = isDisabled
+      ? tool.disabledTitle || tool.subtitle
+      : tool.unlockedSubtitle || tool.subtitle;
 
     let rightHtml = '';
     if (isDisabled) {
@@ -136,6 +162,9 @@ function renderRepoDetectedHtml(
   };
 
   const themeBadgeLabel = theme === 'dark' ? '☾ Dark' : '☀ Light';
+  const errorHtml = errorMessage
+    ? `<div class="gs-popup-error" role="alert">${escapeHtml(errorMessage)}</div>`
+    : '';
 
   return `
     <div class="gs-popup" data-state="repo">
@@ -154,11 +183,12 @@ function renderRepoDetectedHtml(
         </div>
         ${subPill}
       </header>
+      ${errorHtml}
       <main class="gs-popup-body">
         ${
-          pinned.length > 0
-            ? `<section aria-label="Quick Launch Pinned">
-                <div class="gs-section-label">QUICK LAUNCH · PINNED</div>
+          quickLaunch.items.length > 0
+            ? `<section aria-label="${quickLabel}">
+                <div class="gs-section-label">${quickLabel}</div>
                 <div class="gs-pinned-grid">${pinnedMarkup}</div>
               </section>`
             : ''
@@ -190,7 +220,11 @@ function renderRepoDetectedHtml(
   `;
 }
 
-function renderEmptyStateHtml(preferences: UserPreferencesV2, theme: ResolvedTheme): string {
+function renderEmptyStateHtml(
+  preferences: UserPreferencesV2,
+  theme: ResolvedTheme,
+  errorMessage: string | null
+): string {
   const disabledSet = new Set<string>(preferences.disabledBuiltins);
   const enabledBuiltinIds = preferences.builtinOrder.filter((id) => !disabledSet.has(id));
   const enabledCustomTools = preferences.customTools.filter((t) => t.enabled);
@@ -201,6 +235,9 @@ function renderEmptyStateHtml(preferences: UserPreferencesV2, theme: ResolvedThe
   const extraCount = Math.max(0, totalEnabled - shownIcons.length);
 
   const summaryDetail = `${enabledBuiltinIds.length} built-in · ${enabledCustomTools.length} custom`;
+  const errorHtml = errorMessage
+    ? `<div class="gs-popup-error" role="alert">${escapeHtml(errorMessage)}</div>`
+    : '';
 
   return `
     <div class="gs-popup" data-state="empty">
@@ -216,6 +253,7 @@ function renderEmptyStateHtml(preferences: UserPreferencesV2, theme: ResolvedThe
           </button>
         </div>
       </header>
+      ${errorHtml}
       <main class="gs-empty-body">
         <div class="gs-empty-emblem">${getBrandIconSvg(36)}</div>
         <h1 class="gs-empty-title">Open any GitHub repository</h1>
@@ -240,7 +278,7 @@ function renderEmptyStateHtml(preferences: UserPreferencesV2, theme: ResolvedThe
         </div>
       </main>
       <footer class="gs-privacy-footer">
-        <span class="gs-privacy-note">✓ Storage-only · Zero cookies or GitHub login required</span>
+        <span class="gs-privacy-note">✓ Storage only · No account access</span>
         <button type="button" class="gs-footer-link" data-action="open-options">Settings</button>
       </footer>
     </div>

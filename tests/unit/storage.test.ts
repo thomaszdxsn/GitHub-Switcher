@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { handleBackgroundMessage } from '@/background';
 import { DEFAULT_BUILTIN_ORDER, DEFAULT_PINNED_TOOL_IDS } from '@/lib/config';
 import {
   DEFAULT_PREFERENCES_V2,
   estimatePreferencesBytes,
-  loadPreferences,
+  executeStorageMutation,
   loadPreferencesV2,
   MAX_CUSTOM_TOOLS,
   MAX_SYNC_STORAGE_BYTES,
   migratePreferences,
+  runSerializedStorageMutationLocally,
   savePreferencesV2,
   toLegacyPreferencesView,
   updatePreferencesV2,
@@ -15,32 +17,53 @@ import {
 } from '@/lib/storage';
 import type { UserPreferencesV2 } from '@/lib/types';
 
-function createMockSyncStorage(initial: Record<string, unknown> = {}) {
+function createMockSyncStorage(
+  initial: Record<string, unknown> = {},
+  options: { asyncDelayMs?: number; wireBackground?: boolean } = {}
+) {
   let store: Record<string, unknown> = { ...initial };
-  const get = vi.fn(async (key: unknown) => {
-    if (key === null || key === undefined) {
-      return { ...store };
-    }
-    return { ...store };
+  const delay = () =>
+    options.asyncDelayMs
+      ? new Promise((resolve) => setTimeout(resolve, options.asyncDelayMs))
+      : Promise.resolve();
+
+  const get = vi.fn(async () => {
+    await delay();
+    return structuredClone(store);
   });
   const set = vi.fn(async (items: Record<string, unknown>) => {
-    store = { ...store, ...items };
+    await delay();
+    store = { ...store, ...structuredClone(items) };
   });
+
+  const openOptionsPage = vi.fn().mockResolvedValue(undefined);
+  const sendMessage = options.wireBackground
+    ? vi.fn((message: unknown, callback: (resp: unknown) => void) => {
+        handleBackgroundMessage(message, {} as chrome.runtime.MessageSender, (resp) =>
+          callback(resp)
+        );
+      })
+    : undefined;
 
   Object.defineProperty(globalThis, 'chrome', {
     value: {
       storage: {
         sync: { get, set },
       },
+      runtime: {
+        openOptionsPage,
+        sendMessage,
+        lastError: undefined,
+      },
     },
     writable: true,
     configurable: true,
   });
 
-  return { get, set, getStore: () => store };
+  return { get, set, openOptionsPage, sendMessage, getStore: () => store };
 }
 
-describe('storage v2 and lossless v1->v2 migration', () => {
+describe('storage v2, serialized write queue, and lossless v1->v2 migration', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
@@ -55,8 +78,6 @@ describe('storage v2 and lossless v1->v2 migration', () => {
   });
 
   it('losslessly migrates v1.1.0 ordering, disabled tools, and openInNewTab', () => {
-    // v1 order: 9=githistory, 2=deepwiki, 1=github-dev, 3=codewiki, 4=codesandbox, 5=stackblitz, 6=nbviewer, 7=gitdiagram, 8=gitingest
-    // v1 disabled: 4 (codesandbox) and 6 (nbviewer)
     const rawV1 = {
       openInNewTab: false,
       enabledTools: [1, 2, 3, 5, 7, 8, 9],
@@ -83,7 +104,6 @@ describe('storage v2 and lossless v1->v2 migration', () => {
       'gitingest',
     ]);
     expect(result.preferences.disabledBuiltins).toEqual(['codesandbox', 'nbviewer']);
-    // Pinned should exclude disabled codesandbox and still fill 4 slots
     expect(result.preferences.pinnedToolIds).toHaveLength(4);
     expect(result.preferences.pinnedToolIds).not.toContain('codesandbox');
     expect(result.preferences.pinnedToolIds).toContain('github-dev');
@@ -183,8 +203,18 @@ describe('storage v2 and lossless v1->v2 migration', () => {
     await expect(savePreferencesV2(oversized)).rejects.toThrow(/Storage quota exceeded/);
   });
 
-  it('supports updatePreferencesV2 and backwards-compatible loadPreferences', async () => {
-    createMockSyncStorage();
+  it('writes minimal field patches on updatePreferencesV2 and preserves legacy view helper', async () => {
+    const mock = createMockSyncStorage({
+      ...DEFAULT_PREFERENCES_V2,
+      customTools: [
+        {
+          id: 'custom:existing',
+          name: 'Existing',
+          urlTemplate: 'https://example.com/{owner}/{repo}',
+          enabled: true,
+        },
+      ],
+    });
     const updated = await updatePreferencesV2({
       openInNewTab: false,
       triggerPlacement: 'edge-capsule',
@@ -194,11 +224,181 @@ describe('storage v2 and lossless v1->v2 migration', () => {
     expect(updated.openInNewTab).toBe(false);
     expect(updated.triggerPlacement).toBe('edge-capsule');
     expect(updated.themeMode).toBe('dark');
-
-    const legacy = await loadPreferences();
-    expect(legacy.openInNewTab).toBe(false);
-    expect(legacy.enabledTools).toHaveLength(9);
+    expect(updated.customTools).toHaveLength(1);
     expect(toLegacyPreferencesView(updated).toolOrder).toHaveLength(9);
+
+    // Patch should not include untouched customTools array
+    const lastSetCall = mock.set.mock.calls[mock.set.mock.calls.length - 1]?.[0];
+    expect(lastSetCall).toMatchObject({
+      openInNewTab: false,
+      triggerPlacement: 'edge-capsule',
+      themeMode: 'dark',
+    });
+    expect(lastSetCall).not.toHaveProperty('customTools');
+  });
+
+  it('serializes concurrent mutations through Background SW without lost writes (P0-01)', async () => {
+    const mock = createMockSyncStorage(
+      { ...DEFAULT_PREFERENCES_V2 },
+      { asyncDelayMs: 8, wireBackground: true }
+    );
+
+    const results = await Promise.all([
+      executeStorageMutation({
+        op: 'add_custom_tool',
+        input: {
+          name: 'Sourcegraph',
+          urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
+        },
+      }),
+      executeStorageMutation({
+        op: 'add_custom_tool',
+        input: {
+          name: 'Gitpod',
+          urlTemplate: 'https://gitpod.io/#https://github.com/{owner}/{repo}',
+        },
+      }),
+      executeStorageMutation({
+        op: 'update_general',
+        patch: { openInNewTab: false, themeMode: 'dark' },
+      }),
+      executeStorageMutation({
+        op: 'toggle_builtin',
+        toolId: 'githistory',
+        enabled: false,
+      }),
+      executeStorageMutation({
+        op: 'add_custom_tool',
+        input: {
+          name: 'VSCode.dev',
+          urlTemplate: 'https://vscode.dev/github/{owner}/{repo}',
+        },
+      }),
+    ]);
+
+    expect(results).toHaveLength(5);
+    expect(mock.sendMessage).toHaveBeenCalledTimes(5);
+
+    const finalState = await loadPreferencesV2();
+    expect(finalState.preferences.customTools.map((t) => t.name)).toEqual([
+      'Sourcegraph',
+      'Gitpod',
+      'VSCode.dev',
+    ]);
+    expect(finalState.preferences.openInNewTab).toBe(false);
+    expect(finalState.preferences.themeMode).toBe('dark');
+    expect(finalState.preferences.disabledBuiltins).toContain('githistory');
+  });
+
+  it('preserves disabled state when editing a disabled custom tool (P1-08)', async () => {
+    createMockSyncStorage({ ...DEFAULT_PREFERENCES_V2 }, { wireBackground: true });
+
+    const createdRes = await runSerializedStorageMutationLocally({
+      op: 'add_custom_tool',
+      input: {
+        name: 'Disabled Tool',
+        urlTemplate: 'https://example.com/{owner}/{repo}',
+        enabled: false,
+      },
+    });
+    const createdId = createdRes.meta?.created?.id;
+    expect(createdId).toBeTruthy();
+
+    const updatedRes = await runSerializedStorageMutationLocally({
+      op: 'update_custom_tool',
+      id: createdId as string,
+      input: {
+        name: 'Renamed Disabled Tool',
+        urlTemplate: 'https://example.org/{owner}/{repo}',
+      },
+    });
+
+    const edited = updatedRes.preferences.customTools.find((t) => t.id === createdId);
+    expect(edited?.name).toBe('Renamed Disabled Tool');
+    expect(edited?.enabled).toBe(false);
+  });
+
+  it('handles GS_OPEN_OPTIONS, errors, and unknown background messages safely', async () => {
+    const mock = createMockSyncStorage({}, { wireBackground: true });
+    const resp = vi.fn();
+    expect(
+      handleBackgroundMessage({ type: 'GS_OPEN_OPTIONS' }, {} as chrome.runtime.MessageSender, resp)
+    ).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(mock.openOptionsPage).toHaveBeenCalledTimes(1);
+    expect(resp).toHaveBeenCalledWith({ ok: true });
+
+    // Rejected openOptionsPage
+    mock.openOptionsPage.mockRejectedValueOnce(new Error('denied'));
+    const errResp = vi.fn();
+    handleBackgroundMessage(
+      { type: 'GS_OPEN_OPTIONS' },
+      {} as chrome.runtime.MessageSender,
+      errResp
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(errResp).toHaveBeenCalledWith({ ok: false, error: 'denied' });
+
+    // Rejected GS_STORAGE_MUTATE
+    const mutateErrResp = vi.fn();
+    handleBackgroundMessage(
+      {
+        type: 'GS_STORAGE_MUTATE',
+        mutation: {
+          op: 'update_custom_tool',
+          id: 'missing',
+          input: { name: 'X', urlTemplate: 'https://x.dev/{owner}/{repo}' },
+        },
+      },
+      {} as chrome.runtime.MessageSender,
+      mutateErrResp
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(mutateErrResp).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+
+    expect(handleBackgroundMessage(null, {} as chrome.runtime.MessageSender, vi.fn())).toBe(false);
+    expect(
+      handleBackgroundMessage({ type: 'UNKNOWN' }, {} as chrome.runtime.MessageSender, vi.fn())
+    ).toBe(false);
+  });
+
+  it('falls back to local serialized queue when runtime.sendMessage reports lastError or rejects response', async () => {
+    const mock = createMockSyncStorage({
+      openInNewTab: false,
+      enabledTools: [1, 2, 3],
+      toolOrder: [3, 2, 1, 4, 5, 6, 7, 8, 9],
+    });
+    // Simulate sendMessage failing with lastError -> falls back cleanly to local serialized queue
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn((_msg: unknown, cb: (resp: unknown) => void) => {
+        Object.defineProperty(chrome.runtime, 'lastError', {
+          value: { message: 'Could not establish connection' },
+          configurable: true,
+        });
+        cb(undefined);
+        Object.defineProperty(chrome.runtime, 'lastError', {
+          value: undefined,
+          configurable: true,
+        });
+      }),
+      configurable: true,
+    });
+
+    const migrated = await executeStorageMutation({ op: 'ensure_migrated' });
+    expect(migrated.preferences.schemaVersion).toBe(2);
+    expect(migrated.preferences.openInNewTab).toBe(false);
+    expect(mock.set).toHaveBeenCalled();
+
+    // Simulate explicit { ok: false, error } from background SW -> throws directly
+    Object.defineProperty(chrome.runtime, 'sendMessage', {
+      value: vi.fn((_msg: unknown, cb: (resp: unknown) => void) => {
+        cb({ ok: false, error: 'Background rejected mutation' });
+      }),
+      configurable: true,
+    });
+    await expect(
+      executeStorageMutation({ op: 'update_general', patch: { themeMode: 'dark' } })
+    ).rejects.toThrow('Background rejected mutation');
   });
 
   it('gracefully falls back to defaults when chrome.storage.sync throws', async () => {
@@ -222,9 +422,5 @@ describe('storage v2 and lossless v1->v2 migration', () => {
     const v2 = await loadPreferencesV2();
     expect(v2.preferences).toEqual(DEFAULT_PREFERENCES_V2);
     expect(v2.migrated).toBe(false);
-
-    const v1 = await loadPreferences();
-    expect(v1.openInNewTab).toBe(true);
-    expect(v1.enabledTools).toHaveLength(9);
   });
 });

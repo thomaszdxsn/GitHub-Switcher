@@ -4,13 +4,16 @@
 
 ## Overview
 
-GitHub Switcher is committed to protecting your privacy. This extension operates entirely locally within your browser and does **NOT** collect, transmit, sell, or share any personal data, cookies, credentials, or GitHub tokens with any external server.
+GitHub Switcher is committed to protecting your privacy. The extension processes GitHub URLs, template validation, theme detection, and link generation directly in your browser. We operate **no backend servers** and do **NOT** collect, sell, track, or transmit personal data, browser cookies, credentials, GitHub tokens, or browsing history to any developer-operated server.
 
 > **Important Clarification**: GitHub Switcher is a **Developer & AI Tools Launcher** for GitHub repositories. It does **not** access Chrome cookies, read GitHub authentication sessions, or switch GitHub accounts.
 
-## Data Collection
+## Data Collection & Processing
 
-**We do NOT collect any user data.** All URL parsing, template validation, theme matching, and link generation happen 100% locally in your browser.
+**We do NOT collect any user data.**
+
+- All URL parsing (`{owner}`, `{repo}`, `{ref}`, `{filepath}`), custom template validation, and theme matching run client-side inside your browser.
+- When you explicitly navigate to a destination tool (by clicking a launcher item, clicking **Save & Launch** in the Quick-Add drawer, or clicking **Test Link** in Options), your browser opens that destination URL directly—passing only the repository/file path components embedded in the URL template to the third-party or user-configured service you chose to open.
 
 ## Permissions Explained
 
@@ -18,37 +21,38 @@ GitHub Switcher is committed to protecting your privacy. This extension operates
 
 **Why we need it**: To detect GitHub repository and file pages, match GitHub's Light/Dark theme, inject the native `Switch ▾` launcher button, and answer context queries from the extension's toolbar popup.
 
-**What we access**:
-- The current GitHub page URL to extract `{owner}`, `{repo}`, `{ref}`, and `{filepath}`
+**What we access in the page**:
+- The current GitHub page URL to extract `{owner}`, `{repo}`, `{ref}`, and `{filepath}` (and optional file query/hash parameters for file-aware tools)
 - GitHub's `<html data-color-mode>` attribute to match your active Light/Dark theme
-- Standard repository header DOM landmarks (`ul.pagehead-actions`, `#repository-container-header`) to place the launcher cleanly without obstructing code
-- **No repository source code, credentials, cookies, or browsing history are collected or transmitted**
+- Repository header and metadata DOM landmarks (`meta[name="octolytics-dimension-repository_nwo"]`, `script[data-target="react-app.embeddedData"]` for active branch name disambiguation, `ul[data-testid="repo-header-actions"]`, `ul.pagehead-actions`, `button[data-testid="more-file-actions-button-nav-menu-wide"]`, `#repository-container-header`) to verify genuine repository pages and place the launcher cleanly without obstructing code
+- **No repository source code, credentials, cookies, or browsing history are collected, stored, or transmitted to us**
 
 ### `storage` (Storage Permission)
 
-**Why we need it**: To persist your extension settings locally via `chrome.storage.sync`.
+**Why we need it**: To persist your extension settings via `chrome.storage.sync`.
 
 **What we store**:
 - Opening behavior (`New Tab` vs. `Current Tab`)
 - Trigger placement preference (`Repo Header Pill` vs. `Edge Capsule`)
 - Appearance theme preference (`Match GitHub`, `Light`, or `Dark`)
 - Built-in tool ordering, visibility toggles, and pinned quick-launch items
-- User-defined custom `https://` / `http://` URL templates (stored and evaluated strictly locally on your device)
+- User-defined custom `https://` / `http://` URL templates
 
-**Sync behavior**:
-- If Chrome Sync is enabled in your browser, Chrome synchronizes these preferences across your signed-in Chrome instances
-- Sync is handled entirely by Chrome; we operate no backend servers
+**Chrome Sync behavior**:
+- Preferences are saved using `chrome.storage.sync`.
+- When you are signed into Chrome with Chrome Sync enabled, Chrome synchronizes these preferences across your own signed-in Chrome instances using Google's Chrome Sync infrastructure.
+- When Chrome Sync is disabled, preferences remain stored locally on your device. We operate no servers and never have access to your synced preferences.
 
 ## Custom URL Templates
 
 Users can define custom URL templates (such as Sourcegraph, Gitpod, OpenGrok, or internal documentation portals) using `{owner}`, `{repo}`, `{ref}`, and `{filepath}` placeholders.
 
-- Custom templates are stored locally in `chrome.storage.sync` and validated strictly to allow only `https://` and `http://` protocols
-- Target URLs are only opened when you explicitly click a launcher item
+- Custom templates are stored in `chrome.storage.sync` and validated strictly to allow only `https://` and `http://` protocols (rejecting `javascript:`, `data:`, `vbscript:`, `file:`, credentials, and control characters).
+- Target URLs are never fetched or opened in the background; navigation occurs only when you explicitly click a launcher item, click **Save & Launch** in Quick-Add, or click **Test Link** in Options.
 
 ## Third-Party Services
 
-When you click a built-in tool link, your browser navigates to that third-party developer service. Each service has its own privacy policy:
+When you click a built-in tool link, your browser navigates directly to that third-party developer service with the repository/file URL parameters you selected. Each service is governed by its own privacy policy:
 
 - **GitHub.dev**: [Microsoft Privacy Statement](https://privacy.microsoft.com/en-us/privacystatement)
 - **DeepWiki**: [DeepWiki Privacy Policy](https://deepwiki.com/privacy)
@@ -60,7 +64,7 @@ When you click a built-in tool link, your browser navigates to that third-party 
 - **gitingest**: [gitingest Privacy Policy](https://gitingest.com/privacy)
 - **githistory**: [githistory Privacy Policy](https://github.githistory.xyz/privacy)
 
-We do not control these third-party services. Please review their privacy policies before using them.
+We do not control these third-party services. Please review their privacy policies before using them, especially when working with private repository names or URLs.
 
 ## Open Source & Contact
 

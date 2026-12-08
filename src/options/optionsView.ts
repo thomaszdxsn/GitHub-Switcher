@@ -1,6 +1,11 @@
 /**
- * Options Page Controller & Primer Clean Renderer (920px single-column)
- * 1:1 fidelity to Direction A artboard A05.
+ * Options Page Controller & Primer Clean Renderer (920px inner column)
+ * - Escapes all interpolated HTML attributes (P1-02)
+ * - Subscribes to chrome.storage.onChanged for bidirectional real-time sync while preserving
+ *   active form drafts, focus, and scroll position (P1-05)
+ * - Preserves disabled state on Custom Tool edit (P1-08)
+ * - Single setTestLink(url|null) state manager (P2-04)
+ * - Keyboard Up/Down reordering with focus preservation + persistent toast region (P2-06)
  */
 
 import Sortable from 'sortablejs';
@@ -19,7 +24,12 @@ import {
   updateCustomTool,
   updateGeneralPreferences,
 } from '@/lib/optionsStateManager';
-import { MAX_CUSTOM_TOOLS, MAX_PINNED_TOOLS } from '@/lib/storage';
+import {
+  estimatePreferencesBytes,
+  MAX_CUSTOM_TOOLS,
+  MAX_PINNED_TOOLS,
+  MAX_SYNC_STORAGE_BYTES,
+} from '@/lib/storage';
 import { prefersDarkSystemTheme } from '@/lib/theme';
 import { formatConditionBadge } from '@/lib/toolStateManager';
 import type {
@@ -49,6 +59,12 @@ interface CustomFormState {
   extensionsText: string;
 }
 
+function safeCssEscape(value: string): string {
+  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(value)
+    : value.replace(/["\\#.:[\]]/g, '\\$&');
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -66,11 +82,14 @@ function resolveOptionsTheme(mode: ThemeMode): ResolvedTheme {
 
 export class OptionsController {
   private root: HTMLElement;
+  private contentContainer: HTMLDivElement;
+  private toastEl: HTMLDivElement;
   private preferences: UserPreferencesV2 | null = null;
   private hasWarning = false;
   private builtinSortable: Sortable | null = null;
   private customSortable: Sortable | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private storageListenerBound = false;
   private formState: CustomFormState = {
     open: false,
     editingId: null,
@@ -83,6 +102,19 @@ export class OptionsController {
 
   constructor(root: HTMLElement) {
     this.root = root;
+    this.root.innerHTML = '';
+
+    this.contentContainer = document.createElement('div');
+    this.contentContainer.id = 'gs-opt-content';
+    this.root.appendChild(this.contentContainer);
+
+    // Independent toast node never destroyed by content re-renders (P2-06)
+    this.toastEl = document.createElement('div');
+    this.toastEl.id = 'gs-opt-toast';
+    this.toastEl.className = 'gs-toast';
+    this.toastEl.setAttribute('role', 'status');
+    this.toastEl.setAttribute('aria-live', 'polite');
+    this.root.appendChild(this.toastEl);
   }
 
   public async mount(options?: { openCustomForm?: boolean }): Promise<void> {
@@ -95,9 +127,10 @@ export class OptionsController {
     }
 
     this.render();
+    this.bindStorageListener();
 
     if (options?.openCustomForm) {
-      const nameInput = this.root.querySelector<HTMLInputElement>('#gs-custom-name');
+      const nameInput = this.contentContainer.querySelector<HTMLInputElement>('#gs-custom-name');
       nameInput?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       nameInput?.focus();
     }
@@ -105,9 +138,82 @@ export class OptionsController {
 
   public unmount(): void {
     this.destroySortables();
+    this.unbindStorageListener();
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
+    }
+  }
+
+  private handleStorageChanged = (
+    _changes: { [key: string]: chrome.storage.StorageChange },
+    areaName: string
+  ): void => {
+    if (areaName !== 'sync') return;
+    void this.syncFromExternalStorage();
+  };
+
+  private bindStorageListener(): void {
+    if (this.storageListenerBound) return;
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.addListener) {
+      this.storageListenerBound = true;
+      chrome.storage.onChanged.addListener(this.handleStorageChanged);
+    }
+  }
+
+  private unbindStorageListener(): void {
+    if (!this.storageListenerBound) return;
+    this.storageListenerBound = false;
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged?.removeListener) {
+      chrome.storage.onChanged.removeListener(this.handleStorageChanged);
+    }
+  }
+
+  private async syncFromExternalStorage(): Promise<void> {
+    const result = await loadPreferencesForOptions();
+    if (JSON.stringify(result.config) === JSON.stringify(this.preferences)) {
+      return;
+    }
+
+    // Preserve active scroll position, form inputs, and focused element across live sync (P1-05)
+    const prevScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+    const active = document.activeElement as HTMLElement | null;
+    const activeId = active?.id || null;
+    const selectionStart = active instanceof HTMLInputElement ? active.selectionStart : null;
+    const selectionEnd = active instanceof HTMLInputElement ? active.selectionEnd : null;
+
+    this.preferences = result.config;
+
+    // If the currently edited custom tool was deleted externally, close edit mode cleanly
+    if (
+      this.formState.editingId &&
+      !this.preferences.customTools.some((t) => t.id === this.formState.editingId)
+    ) {
+      this.formState.editingId = null;
+    }
+
+    this.render();
+
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, prevScrollY);
+    }
+
+    if (activeId) {
+      const restored = this.contentContainer.querySelector<HTMLElement>(
+        `#${safeCssEscape(activeId)}`
+      );
+      restored?.focus();
+      if (
+        restored instanceof HTMLInputElement &&
+        selectionStart !== null &&
+        selectionEnd !== null
+      ) {
+        try {
+          restored.setSelectionRange(selectionStart, selectionEnd);
+        } catch {
+          // Non-text inputs ignore selection ranges
+        }
+      }
     }
   }
 
@@ -119,17 +225,30 @@ export class OptionsController {
   }
 
   private showToast(message: string, variant: 'success' | 'error' | 'warning' = 'success'): void {
-    const toast = this.root.querySelector<HTMLDivElement>('#gs-opt-toast');
-    if (!toast) return;
-    toast.className = `gs-toast gs-toast--visible gs-alert--${variant}`;
-    toast.textContent = message;
+    this.toastEl.className = `gs-toast gs-toast--visible gs-alert--${variant}`;
+    this.toastEl.textContent = message;
 
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
     }
     this.toastTimer = setTimeout(() => {
-      toast.classList.remove('gs-toast--visible');
-    }, 3200);
+      this.toastEl.classList.remove('gs-toast--visible');
+    }, 3400);
+  }
+
+  private setTestLink(url: string | null): void {
+    const testLink = this.contentContainer.querySelector<HTMLAnchorElement>('#gs-custom-test-link');
+    if (!testLink) return;
+
+    if (url) {
+      testLink.href = url;
+      testLink.removeAttribute('aria-disabled');
+      testLink.tabIndex = 0;
+    } else {
+      testLink.removeAttribute('href');
+      testLink.setAttribute('aria-disabled', 'true');
+      testLink.tabIndex = -1;
+    }
   }
 
   private render(): void {
@@ -149,7 +268,7 @@ export class OptionsController {
       prefs.customTools.filter((t) => t.enabled).length;
 
     const builtinRowsHtml = prefs.builtinOrder
-      .map((id) => {
+      .map((id, idx) => {
         const tool = TOOL_BY_ID[id];
         if (!tool) return '';
         const isEnabled = !disabledSet.has(id);
@@ -158,9 +277,12 @@ export class OptionsController {
         const badgeHtml = tool.conditionBadge
           ? `<span class="gs-badge gs-badge--amber">${escapeHtml(tool.conditionBadge)}</span>`
           : '';
+        const toggleTitle = isLastEnabled
+          ? 'At least one tool must remain enabled'
+          : `Toggle ${tool.name}`;
 
         return `<div class="gs-tool-row" data-builtin-id="${escapeHtml(id)}" role="listitem">
-          <div class="gs-drag-handle" aria-label="Drag to reorder ${escapeHtml(tool.name)}" title="Drag to reorder">⋮⋮</div>
+          <div class="gs-drag-handle" aria-hidden="true" title="Drag to reorder">⋮⋮</div>
           <div>${getToolIconSvg(id, { theme: resolvedTheme, size: 20 })}</div>
           <div class="gs-tool-name">${escapeHtml(tool.name)}</div>
           <div class="gs-tool-sub">${escapeHtml(tool.subtitle)}</div>
@@ -169,6 +291,10 @@ export class OptionsController {
             <span class="gs-tool-template" title="${escapeHtml(tool.urlTemplate)}">${escapeHtml(tool.urlTemplate)}</span>
           </div>
           <div class="gs-row-controls">
+            <div class="gs-reorder-group" role="group" aria-label="Reorder ${escapeHtml(tool.name)}">
+              <button type="button" class="gs-move-btn" data-action="move-builtin" data-builtin-id="${escapeHtml(id)}" data-dir="up" aria-label="Move ${escapeHtml(tool.name)} up" title="Move up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+              <button type="button" class="gs-move-btn" data-action="move-builtin" data-builtin-id="${escapeHtml(id)}" data-dir="down" aria-label="Move ${escapeHtml(tool.name)} down" title="Move down" ${idx === prefs.builtinOrder.length - 1 ? 'disabled' : ''}>↓</button>
+            </div>
             <button
               type="button"
               class="gs-pin-btn ${isPinned ? 'gs-pin-btn--pinned' : ''}"
@@ -180,7 +306,7 @@ export class OptionsController {
             >
               ${UI_ICONS.pin}<span>${isPinned ? 'Pinned' : 'Pin'}</span>
             </button>
-            <label class="gs-switch" title="${isLastEnabled ? 'At least one tool must remain enabled' : `Toggle ${tool.name}`}">
+            <label class="gs-switch" title="${escapeHtml(toggleTitle)}">
               <input
                 type="checkbox"
                 data-action="toggle-builtin"
@@ -199,16 +325,19 @@ export class OptionsController {
     const customRowsHtml =
       prefs.customTools.length > 0
         ? prefs.customTools
-            .map((tool) => {
+            .map((tool, idx) => {
               const isLastEnabled = tool.enabled && totalEnabled <= 1;
               const isPinned = pinnedSet.has(tool.id);
               const condBadge = formatConditionBadge(tool.requiresFilePath, tool.fileExtensions);
               const condHtml = condBadge
                 ? `<span class="gs-badge gs-badge--amber">${escapeHtml(condBadge)}</span>`
                 : '';
+              const toggleTitle = isLastEnabled
+                ? 'At least one tool must remain enabled'
+                : `Toggle ${tool.name}`;
 
               return `<div class="gs-tool-row gs-tool-row--custom" data-custom-id="${escapeHtml(tool.id)}" role="listitem">
-                <div class="gs-drag-handle" aria-label="Drag to reorder ${escapeHtml(tool.name)}" title="Drag to reorder">⋮⋮</div>
+                <div class="gs-drag-handle" aria-hidden="true" title="Drag to reorder">⋮⋮</div>
                 <div>${getToolIconSvg('custom', { theme: resolvedTheme, size: 20 })}</div>
                 <div class="gs-tool-name" title="${escapeHtml(tool.subtitle || tool.name)}">${escapeHtml(tool.name)}</div>
                 <div style="display:flex;gap:6px;align-items:center;">
@@ -219,6 +348,10 @@ export class OptionsController {
                   <span class="gs-tool-template" title="${escapeHtml(tool.urlTemplate)}">${escapeHtml(tool.urlTemplate)}</span>
                 </div>
                 <div class="gs-row-controls">
+                  <div class="gs-reorder-group" role="group" aria-label="Reorder ${escapeHtml(tool.name)}">
+                    <button type="button" class="gs-move-btn" data-action="move-custom" data-custom-id="${escapeHtml(tool.id)}" data-dir="up" aria-label="Move ${escapeHtml(tool.name)} up" title="Move up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                    <button type="button" class="gs-move-btn" data-action="move-custom" data-custom-id="${escapeHtml(tool.id)}" data-dir="down" aria-label="Move ${escapeHtml(tool.name)} down" title="Move down" ${idx === prefs.customTools.length - 1 ? 'disabled' : ''}>↓</button>
+                  </div>
                   <button
                     type="button"
                     class="gs-pin-btn ${isPinned ? 'gs-pin-btn--pinned' : ''}"
@@ -231,7 +364,7 @@ export class OptionsController {
                   </button>
                   <button type="button" class="gs-btn gs-btn--sm" data-action="edit-custom" data-custom-id="${escapeHtml(tool.id)}">Edit</button>
                   <button type="button" class="gs-btn gs-btn--sm gs-btn--danger" data-action="delete-custom" data-custom-id="${escapeHtml(tool.id)}">Delete</button>
-                  <label class="gs-switch" title="${isLastEnabled ? 'At least one tool must remain enabled' : `Toggle ${tool.name}`}">
+                  <label class="gs-switch" title="${escapeHtml(toggleTitle)}">
                     <input
                       type="checkbox"
                       data-action="toggle-custom"
@@ -255,7 +388,9 @@ export class OptionsController {
         </div>`
       : '';
 
-    this.root.innerHTML = `
+    const usedBytes = estimatePreferencesBytes(prefs);
+
+    this.contentContainer.innerHTML = `
       <header class="gs-opt-topbar">
         <div class="gs-opt-topbar-inner">
           <div class="gs-opt-brand">
@@ -324,7 +459,7 @@ export class OptionsController {
           <div class="gs-card-header">
             <div class="gs-card-header-left">
               <h2 id="gs-builtin-heading" class="gs-card-title">Built-in Tools (9)</h2>
-              <span class="gs-card-hint">Drag ⋮⋮ to reorder · Pin up to ${MAX_PINNED_TOOLS} for Popup Quick Launch (${prefs.pinnedToolIds.length}/${MAX_PINNED_TOOLS}) · Toggle visibility</span>
+              <span class="gs-card-hint">Drag ⋮⋮ or use ↑/↓ to reorder · Pin up to ${MAX_PINNED_TOOLS} for Popup Quick Launch (${prefs.pinnedToolIds.length}/${MAX_PINNED_TOOLS})</span>
             </div>
             <button type="button" class="gs-link-btn" data-action="reset-builtins">Reset Built-in Defaults</button>
           </div>
@@ -338,7 +473,7 @@ export class OptionsController {
           <div class="gs-card-header">
             <div class="gs-card-header-left">
               <h2 id="gs-custom-heading" class="gs-card-title">Custom Tools (${prefs.customTools.length})</h2>
-              <span class="gs-card-hint">Define your own URL launchers using {owner}, {repo}, {ref}, and {filepath} (max ${MAX_CUSTOM_TOOLS})</span>
+              <span class="gs-card-hint">${prefs.customTools.length}/${MAX_CUSTOM_TOOLS} custom tools · ${usedBytes}B / ${MAX_SYNC_STORAGE_BYTES}B product sync limit</span>
             </div>
             <button type="button" class="gs-btn gs-btn--subtle-blue" data-action="open-add-form">+ Add Custom Tool</button>
           </div>
@@ -348,7 +483,6 @@ export class OptionsController {
           ${this.formState.open ? this.renderCustomFormHtml() : ''}
         </section>
       </main>
-      <div id="gs-opt-toast" class="gs-toast" role="status" aria-live="polite"></div>
     `;
 
     this.bindEvents();
@@ -425,7 +559,7 @@ export class OptionsController {
         </div>
 
         <div class="gs-author-footer">
-          <a id="gs-custom-test-link" class="gs-btn" target="_blank" rel="noopener noreferrer" aria-disabled="true" style="pointer-events:none;opacity:0.45;">Test Link ${UI_ICONS.arrowUpRight}</a>
+          <a id="gs-custom-test-link" class="gs-btn" target="_blank" rel="noopener noreferrer" aria-disabled="true" tabindex="-1">Test Link ${UI_ICONS.arrowUpRight}</a>
           <div class="gs-author-footer-right">
             <button type="button" class="gs-btn" data-action="cancel-custom-form">Cancel</button>
             <button type="button" class="gs-btn gs-btn--primary" id="gs-custom-save-btn" disabled>${isEdit ? 'Update Tool' : 'Save Tool'}</button>
@@ -436,16 +570,17 @@ export class OptionsController {
   }
 
   private updateLivePreview(): void {
-    const nameInput = this.root.querySelector<HTMLInputElement>('#gs-custom-name');
-    const templateInput = this.root.querySelector<HTMLInputElement>('#gs-custom-template');
-    const condSelect = this.root.querySelector<HTMLSelectElement>('#gs-custom-condition');
-    const extInput = this.root.querySelector<HTMLInputElement>('#gs-custom-extensions');
-    const previewPanel = this.root.querySelector<HTMLDivElement>('#gs-custom-preview');
-    const statusBadge = this.root.querySelector<HTMLSpanElement>('#gs-preview-status');
-    const previewUrlEl = this.root.querySelector<HTMLDivElement>('#gs-preview-url');
-    const warningEl = this.root.querySelector<HTMLDivElement>('#gs-custom-warning');
-    const testLink = this.root.querySelector<HTMLAnchorElement>('#gs-custom-test-link');
-    const saveBtn = this.root.querySelector<HTMLButtonElement>('#gs-custom-save-btn');
+    const nameInput = this.contentContainer.querySelector<HTMLInputElement>('#gs-custom-name');
+    const templateInput =
+      this.contentContainer.querySelector<HTMLInputElement>('#gs-custom-template');
+    const condSelect =
+      this.contentContainer.querySelector<HTMLSelectElement>('#gs-custom-condition');
+    const extInput = this.contentContainer.querySelector<HTMLInputElement>('#gs-custom-extensions');
+    const previewPanel = this.contentContainer.querySelector<HTMLDivElement>('#gs-custom-preview');
+    const statusBadge = this.contentContainer.querySelector<HTMLSpanElement>('#gs-preview-status');
+    const previewUrlEl = this.contentContainer.querySelector<HTMLDivElement>('#gs-preview-url');
+    const warningEl = this.contentContainer.querySelector<HTMLDivElement>('#gs-custom-warning');
+    const saveBtn = this.contentContainer.querySelector<HTMLButtonElement>('#gs-custom-save-btn');
 
     if (
       !nameInput ||
@@ -455,7 +590,6 @@ export class OptionsController {
       !statusBadge ||
       !previewUrlEl ||
       !warningEl ||
-      !testLink ||
       !saveBtn
     ) {
       return;
@@ -472,9 +606,7 @@ export class OptionsController {
       statusBadge.textContent = 'Waiting for URL';
       previewUrlEl.textContent = 'Enter an https:// or http:// URL template above';
       warningEl.style.display = 'none';
-      testLink.removeAttribute('href');
-      testLink.style.pointerEvents = 'none';
-      testLink.style.opacity = '0.45';
+      this.setTestLink(null);
       saveBtn.disabled = true;
       return;
     }
@@ -490,9 +622,7 @@ export class OptionsController {
       statusBadge.textContent = '✕ Invalid URL';
       previewUrlEl.textContent = result.error || 'Invalid URL template.';
       warningEl.style.display = 'none';
-      testLink.removeAttribute('href');
-      testLink.style.pointerEvents = 'none';
-      testLink.style.opacity = '0.45';
+      this.setTestLink(null);
       saveBtn.disabled = true;
       return;
     }
@@ -503,6 +633,7 @@ export class OptionsController {
       statusBadge.textContent = 'Extensions required';
       previewUrlEl.textContent = 'Enter at least one file extension (e.g., ipynb, md).';
       warningEl.style.display = 'none';
+      this.setTestLink(null);
       saveBtn.disabled = true;
       return;
     }
@@ -519,7 +650,7 @@ export class OptionsController {
         .querySelector<HTMLButtonElement>('[data-action="switch-cond-file"]')
         ?.addEventListener('click', () => {
           this.formState.activationMode = 'file';
-          if (condSelect) condSelect.value = 'file';
+          condSelect.value = 'file';
           if (extInput) extInput.style.display = 'none';
           this.updateLivePreview();
         });
@@ -527,42 +658,42 @@ export class OptionsController {
       warningEl.style.display = 'none';
     }
 
-    if (result.previewUrl) {
-      testLink.href = result.previewUrl;
-      testLink.style.pointerEvents = 'auto';
-      testLink.style.opacity = '1';
-    }
-
+    this.setTestLink(result.previewUrl);
     saveBtn.disabled = name.length === 0 || name.length > 32;
   }
 
   private bindEvents(): void {
-    // Dismiss warning
-    this.root
+    const scope = this.contentContainer;
+
+    scope
       .querySelector<HTMLButtonElement>('[data-action="dismiss-warning"]')
       ?.addEventListener('click', () => {
         this.hasWarning = false;
         this.render();
       });
 
-    // Opening Behavior
-    this.root.querySelectorAll<HTMLButtonElement>('[data-action="set-open-tab"]').forEach((btn) => {
+    scope.querySelectorAll<HTMLButtonElement>('[data-action="set-open-tab"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const openInNewTab = btn.dataset.value === 'true';
-        this.preferences = await updateGeneralPreferences({ openInNewTab });
-        this.render();
-        this.showToast(
-          openInNewTab ? 'Tools will open in a new tab.' : 'Tools will open in the current tab.'
-        );
+        try {
+          this.preferences = await updateGeneralPreferences({ openInNewTab });
+          this.render();
+          this.showToast(
+            openInNewTab ? 'Tools will open in a new tab.' : 'Tools will open in the current tab.'
+          );
+        } catch (err) {
+          this.showToast(
+            err instanceof Error ? err.message : 'Failed to save opening preference.',
+            'error'
+          );
+        }
       });
     });
 
-    // Trigger Placement
-    this.root
-      .querySelectorAll<HTMLButtonElement>('[data-action="set-placement"]')
-      .forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const triggerPlacement = btn.dataset.value as TriggerPlacement;
+    scope.querySelectorAll<HTMLButtonElement>('[data-action="set-placement"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const triggerPlacement = btn.dataset.value as TriggerPlacement;
+        try {
           this.preferences = await updateGeneralPreferences({ triggerPlacement });
           this.render();
           this.showToast(
@@ -570,70 +701,157 @@ export class OptionsController {
               ? 'Repo Header Pill enabled.'
               : 'Edge Capsule fallback enabled.'
           );
-        });
-      });
-
-    // Appearance Theme (synced between top bar and Preferences card)
-    this.root.querySelectorAll<HTMLButtonElement>('[data-action="set-theme"]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const themeMode = btn.dataset.value as ThemeMode;
-        this.preferences = await updateGeneralPreferences({ themeMode });
-        this.render();
+        } catch (err) {
+          this.showToast(
+            err instanceof Error ? err.message : 'Failed to save placement preference.',
+            'error'
+          );
+        }
       });
     });
 
-    // Built-in toggle switches
-    this.root
-      .querySelectorAll<HTMLInputElement>('[data-action="toggle-builtin"]')
-      .forEach((input) => {
-        input.addEventListener('change', async () => {
-          const id = input.dataset.builtinId as BuiltinToolId;
-          try {
-            this.preferences = await toggleBuiltinToolEnabled(id, input.checked);
-            this.render();
-          } catch (err) {
-            this.showToast(err instanceof Error ? err.message : 'Unable to update tool.', 'error');
-            this.render();
-          }
-        });
+    scope.querySelectorAll<HTMLButtonElement>('[data-action="set-theme"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const themeMode = btn.dataset.value as ThemeMode;
+        try {
+          this.preferences = await updateGeneralPreferences({ themeMode });
+          this.render();
+        } catch (err) {
+          this.showToast(
+            err instanceof Error ? err.message : 'Failed to save theme preference.',
+            'error'
+          );
+        }
       });
+    });
 
-    // Pin / Unpin buttons (built-in + custom)
-    this.root.querySelectorAll<HTMLButtonElement>('[data-action="pin-tool"]').forEach((btn) => {
+    // Keyboard Up/Down reordering for built-in tools (P2-06)
+    scope.querySelectorAll<HTMLButtonElement>('[data-action="move-builtin"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!this.preferences) return;
+        const id = btn.dataset.builtinId as BuiltinToolId;
+        const dir = btn.dataset.dir === 'up' ? -1 : 1;
+        const order = [...this.preferences.builtinOrder];
+        const idx = order.indexOf(id);
+        const targetIdx = idx + dir;
+        if (idx === -1 || targetIdx < 0 || targetIdx >= order.length) return;
+        [order[idx], order[targetIdx]] = [order[targetIdx], order[idx]];
+
+        try {
+          this.preferences = await saveBuiltinToolOrder(order);
+          this.render();
+          const preferredDir =
+            (dir === -1 && targetIdx === 0) || (dir === 1 && targetIdx === order.length - 1)
+              ? dir === -1
+                ? 'down'
+                : 'up'
+              : btn.dataset.dir || 'up';
+          this.contentContainer
+            .querySelector<HTMLButtonElement>(
+              `[data-action="move-builtin"][data-builtin-id="${safeCssEscape(id)}"][data-dir="${preferredDir}"]`
+            )
+            ?.focus();
+          this.showToast('Built-in tool order saved.');
+        } catch (err) {
+          this.showToast(
+            err instanceof Error ? err.message : 'Failed to save tool order.',
+            'error'
+          );
+        }
+      });
+    });
+
+    // Keyboard Up/Down reordering for custom tools (P2-06)
+    scope.querySelectorAll<HTMLButtonElement>('[data-action="move-custom"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!this.preferences) return;
+        const id = btn.dataset.customId;
+        if (!id) return;
+        const dir = btn.dataset.dir === 'up' ? -1 : 1;
+        const ids = this.preferences.customTools.map((t) => t.id);
+        const idx = ids.indexOf(id);
+        const targetIdx = idx + dir;
+        if (idx === -1 || targetIdx < 0 || targetIdx >= ids.length) return;
+        [ids[idx], ids[targetIdx]] = [ids[targetIdx], ids[idx]];
+
+        try {
+          this.preferences = await reorderCustomTools(ids);
+          this.render();
+          const preferredDir =
+            (dir === -1 && targetIdx === 0) || (dir === 1 && targetIdx === ids.length - 1)
+              ? dir === -1
+                ? 'down'
+                : 'up'
+              : btn.dataset.dir || 'up';
+          this.contentContainer
+            .querySelector<HTMLButtonElement>(
+              `[data-action="move-custom"][data-custom-id="${safeCssEscape(id)}"][data-dir="${preferredDir}"]`
+            )
+            ?.focus();
+          this.showToast('Custom tool order saved.');
+        } catch (err) {
+          this.showToast(
+            err instanceof Error ? err.message : 'Failed to save custom tool order.',
+            'error'
+          );
+        }
+      });
+    });
+
+    scope.querySelectorAll<HTMLInputElement>('[data-action="toggle-builtin"]').forEach((input) => {
+      input.addEventListener('change', async () => {
+        const id = input.dataset.builtinId as BuiltinToolId;
+        try {
+          this.preferences = await toggleBuiltinToolEnabled(id, input.checked);
+          this.render();
+        } catch (err) {
+          this.render();
+          this.showToast(err instanceof Error ? err.message : 'Unable to update tool.', 'error');
+        }
+      });
+    });
+
+    scope.querySelectorAll<HTMLButtonElement>('[data-action="pin-tool"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const toolId = btn.dataset.toolId;
         if (!toolId) return;
-        const result = await toggleToolPinned(toolId);
-        this.preferences = result.preferences;
-        if (result.limitReached) {
+        try {
+          const result = await toggleToolPinned(toolId);
+          this.preferences = result.preferences;
+          if (result.limitReached) {
+            this.showToast(
+              `Up to ${MAX_PINNED_TOOLS} tools can be pinned to Popup Quick Launch. Unpin one first.`,
+              'warning'
+            );
+            return;
+          }
+          this.render();
           this.showToast(
-            `Up to ${MAX_PINNED_TOOLS} tools can be pinned to Popup Quick Launch. Unpin one first.`,
-            'warning'
+            result.pinned ? 'Pinned to Popup Quick Launch.' : 'Removed from Popup Quick Launch.'
           );
-          return;
+        } catch (err) {
+          this.showToast(err instanceof Error ? err.message : 'Failed to update pin.', 'error');
         }
-        this.render();
-        this.showToast(
-          result.pinned ? 'Pinned to Popup Quick Launch.' : 'Removed from Popup Quick Launch.'
-        );
       });
     });
 
-    // Reset Built-in Defaults
-    this.root
+    scope
       .querySelector<HTMLButtonElement>('[data-action="reset-builtins"]')
       ?.addEventListener('click', async () => {
         const confirmed = window.confirm(
           'Reset built-in tools to their default order, visibility, and pinned defaults? Your custom tools will be kept.'
         );
         if (!confirmed) return;
-        this.preferences = await resetBuiltinDefaults();
-        this.render();
-        this.showToast('Built-in tools restored to defaults.');
+        try {
+          this.preferences = await resetBuiltinDefaults();
+          this.render();
+          this.showToast('Built-in tools restored to defaults.');
+        } catch (err) {
+          this.showToast(err instanceof Error ? err.message : 'Failed to reset defaults.', 'error');
+        }
       });
 
-    // Open Add Custom Tool form
-    this.root
+    scope
       .querySelector<HTMLButtonElement>('[data-action="open-add-form"]')
       ?.addEventListener('click', () => {
         this.formState = {
@@ -646,11 +864,10 @@ export class OptionsController {
           extensionsText: '',
         };
         this.render();
-        this.root.querySelector<HTMLInputElement>('#gs-custom-name')?.focus();
+        this.contentContainer.querySelector<HTMLInputElement>('#gs-custom-name')?.focus();
       });
 
-    // Edit Custom Tool
-    this.root.querySelectorAll<HTMLButtonElement>('[data-action="edit-custom"]').forEach((btn) => {
+    scope.querySelectorAll<HTMLButtonElement>('[data-action="edit-custom"]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.customId;
         const found = this.preferences?.customTools.find((t) => t.id === id);
@@ -659,13 +876,11 @@ export class OptionsController {
       });
     });
 
-    // Delete Custom Tool
-    this.root
-      .querySelectorAll<HTMLButtonElement>('[data-action="delete-custom"]')
-      .forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const id = btn.dataset.customId;
-          if (!id) return;
+    scope.querySelectorAll<HTMLButtonElement>('[data-action="delete-custom"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.customId;
+        if (!id) return;
+        try {
           this.preferences = await deleteCustomTool(id);
           if (this.formState.editingId === id) {
             this.formState.open = false;
@@ -673,30 +888,32 @@ export class OptionsController {
           }
           this.render();
           this.showToast('Custom tool deleted.');
-        });
+        } catch (err) {
+          this.showToast(
+            err instanceof Error ? err.message : 'Failed to delete custom tool.',
+            'error'
+          );
+        }
       });
+    });
 
-    // Toggle Custom Tool enabled
-    this.root
-      .querySelectorAll<HTMLInputElement>('[data-action="toggle-custom"]')
-      .forEach((input) => {
-        input.addEventListener('change', async () => {
-          const id = input.dataset.customId;
-          if (!id) return;
-          try {
-            this.preferences = await toggleCustomToolEnabled(id, input.checked);
-            this.render();
-          } catch (err) {
-            this.showToast(
-              err instanceof Error ? err.message : 'Unable to update custom tool.',
-              'error'
-            );
-            this.render();
-          }
-        });
+    scope.querySelectorAll<HTMLInputElement>('[data-action="toggle-custom"]').forEach((input) => {
+      input.addEventListener('change', async () => {
+        const id = input.dataset.customId;
+        if (!id) return;
+        try {
+          this.preferences = await toggleCustomToolEnabled(id, input.checked);
+          this.render();
+        } catch (err) {
+          this.render();
+          this.showToast(
+            err instanceof Error ? err.message : 'Unable to update custom tool.',
+            'error'
+          );
+        }
       });
+    });
 
-    // Inline Custom Tool Form events
     if (this.formState.open) {
       this.bindCustomFormEvents();
     }
@@ -720,19 +937,25 @@ export class OptionsController {
       extensionsText: tool.fileExtensions?.join(', ') || '',
     };
     this.render();
-    this.root.querySelector<HTMLInputElement>('#gs-custom-name')?.focus();
+    this.contentContainer.querySelector<HTMLInputElement>('#gs-custom-name')?.focus();
   }
 
   private bindCustomFormEvents(): void {
-    const nameInput = this.root.querySelector<HTMLInputElement>('#gs-custom-name');
-    const subtitleInput = this.root.querySelector<HTMLInputElement>('#gs-custom-subtitle');
-    const templateInput = this.root.querySelector<HTMLInputElement>('#gs-custom-template');
-    const condSelect = this.root.querySelector<HTMLSelectElement>('#gs-custom-condition');
-    const extInput = this.root.querySelector<HTMLInputElement>('#gs-custom-extensions');
-    const saveBtn = this.root.querySelector<HTMLButtonElement>('#gs-custom-save-btn');
-    const cancelBtn = this.root.querySelector<HTMLButtonElement>(
-      '[data-action="cancel-custom-form"]'
-    );
+    const scope = this.contentContainer;
+    const nameInput = scope.querySelector<HTMLInputElement>('#gs-custom-name');
+    const subtitleInput = scope.querySelector<HTMLInputElement>('#gs-custom-subtitle');
+    const templateInput = scope.querySelector<HTMLInputElement>('#gs-custom-template');
+    const condSelect = scope.querySelector<HTMLSelectElement>('#gs-custom-condition');
+    const extInput = scope.querySelector<HTMLInputElement>('#gs-custom-extensions');
+    const testLink = scope.querySelector<HTMLAnchorElement>('#gs-custom-test-link');
+    const saveBtn = scope.querySelector<HTMLButtonElement>('#gs-custom-save-btn');
+    const cancelBtn = scope.querySelector<HTMLButtonElement>('[data-action="cancel-custom-form"]');
+
+    testLink?.addEventListener('click', (e) => {
+      if (testLink.getAttribute('aria-disabled') === 'true' || !testLink.getAttribute('href')) {
+        e.preventDefault();
+      }
+    });
 
     nameInput?.addEventListener('input', () => {
       this.formState.name = nameInput.value;
@@ -761,7 +984,7 @@ export class OptionsController {
       this.updateLivePreview();
     });
 
-    this.root.querySelectorAll<HTMLButtonElement>('[data-insert-token]').forEach((chip) => {
+    scope.querySelectorAll<HTMLButtonElement>('[data-insert-token]').forEach((chip) => {
       chip.addEventListener('click', () => {
         if (!templateInput) return;
         const token = chip.dataset.insertToken || '';
@@ -795,13 +1018,14 @@ export class OptionsController {
       };
 
       try {
+        let toastMsg: string;
         if (this.formState.editingId) {
           this.preferences = await updateCustomTool(this.formState.editingId, payload);
-          this.showToast(`Updated "${payload.name.trim()}".`);
+          toastMsg = `Updated "${payload.name.trim()}".`;
         } else {
           const result = await addCustomTool(payload);
           this.preferences = result.preferences;
-          this.showToast(`Added "${result.created.name}".`);
+          toastMsg = `Added "${result.created.name}".`;
         }
 
         this.formState = {
@@ -814,6 +1038,7 @@ export class OptionsController {
           extensionsText: '',
         };
         this.render();
+        this.showToast(toastMsg);
       } catch (err) {
         this.showToast(err instanceof Error ? err.message : 'Failed to save custom tool.', 'error');
       }
@@ -821,7 +1046,7 @@ export class OptionsController {
   }
 
   private initSortables(): void {
-    const builtinList = this.root.querySelector<HTMLElement>('#gs-builtin-list');
+    const builtinList = this.contentContainer.querySelector<HTMLElement>('#gs-builtin-list');
     if (builtinList) {
       this.builtinSortable = new Sortable(builtinList, {
         handle: '.gs-drag-handle',
@@ -839,20 +1064,21 @@ export class OptionsController {
           if (order.length === 9) {
             try {
               this.preferences = await saveBuiltinToolOrder(order);
+              this.render();
               this.showToast('Built-in tool order saved.');
             } catch (err) {
+              this.render();
               this.showToast(
                 err instanceof Error ? err.message : 'Failed to save tool order.',
                 'error'
               );
-              this.render();
             }
           }
         },
       });
     }
 
-    const customList = this.root.querySelector<HTMLElement>('#gs-custom-list');
+    const customList = this.contentContainer.querySelector<HTMLElement>('#gs-custom-list');
     if (customList && (this.preferences?.customTools.length ?? 0) > 1) {
       this.customSortable = new Sortable(customList, {
         handle: '.gs-drag-handle',
@@ -866,8 +1092,17 @@ export class OptionsController {
             if (id) ids.push(id);
           });
           if (ids.length > 0) {
-            this.preferences = await reorderCustomTools(ids);
-            this.showToast('Custom tool order saved.');
+            try {
+              this.preferences = await reorderCustomTools(ids);
+              this.render();
+              this.showToast('Custom tool order saved.');
+            } catch (err) {
+              this.render();
+              this.showToast(
+                err instanceof Error ? err.message : 'Failed to save custom tool order.',
+                'error'
+              );
+            }
           }
         },
       });

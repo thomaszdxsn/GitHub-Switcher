@@ -144,5 +144,34 @@ describe('urlValidator & XSS protection', () => {
 
       expect(generateSafeToolUrl({ urlTemplate: 'javascript:alert(1)' }, fileCtx)).toBeNull();
     });
+
+    it('rejects ASCII control characters and embedded credentials in URL templates (P2-02)', () => {
+      expect(validateCustomUrlTemplate('https://example.com/{owner}\n/{repo}').valid).toBe(false);
+      expect(validateCustomUrlTemplate('https://example.com/{owner}\t/{repo}').valid).toBe(false);
+      expect(validateCustomUrlTemplate('https://user:pass@example.com/{owner}/{repo}').valid).toBe(
+        false
+      );
+      expect(validateCustomUrlTemplate('https://token@example.com/{owner}/{repo}').valid).toBe(
+        false
+      );
+
+      const validRes = validateCustomUrlTemplate('https://example.com/{owner}/{repo}?tab=code');
+      expect(validRes.valid).toBe(true);
+      expect(validRes.previewUrl).toBe('https://example.com/vercel/next.js?tab=code');
+
+      // Edge branches: empty, malformed URL, unknown placeholder, isSafeHttpUrl credentials/control chars
+      expect(validateCustomUrlTemplate('').valid).toBe(false);
+      expect(validateCustomUrlTemplate('https://').valid).toBe(false);
+      expect(validateCustomUrlTemplate('https://example.com/{unknown}').valid).toBe(false);
+      expect(isSafeHttpUrl('')).toBe(false);
+      expect(isSafeHttpUrl('not-a-url')).toBe(false);
+      expect(isSafeHttpUrl('https://user:pass@example.com/a')).toBe(false);
+      expect(isSafeHttpUrl('https://example.com/\u0007bell')).toBe(false);
+      expect(
+        validateCustomUrlTemplate('https://example.com/{owner}/{repo}/{ref}/{filepath}', {
+          requiresFilePath: false,
+        }).warning
+      ).toContain('File pages only');
+    });
   });
 });

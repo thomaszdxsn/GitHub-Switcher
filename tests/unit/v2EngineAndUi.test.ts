@@ -16,7 +16,7 @@ import {
 import { cloneDefaultPreferencesV2, DEFAULT_PREFERENCES_V2 } from '@/lib/storage';
 import {
   formatConditionBadge,
-  getPinnedTools,
+  resolvePopupQuickLaunch,
   resolveToolsForContext,
 } from '@/lib/toolStateManager';
 import type { FileContext, RepositoryContext, UserPreferencesV2 } from '@/lib/types';
@@ -128,10 +128,37 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
       actions.className = 'pagehead-actions';
       document.body.appendChild(actions);
       expect(hasGitHubRepoDomSignals()).toBe(true);
+
+      actions.remove();
+      const modernActions = document.createElement('ul');
+      modernActions.setAttribute('data-testid', 'repo-header-actions');
+      document.body.appendChild(modernActions);
+      expect(hasGitHubRepoDomSignals()).toBe(true);
+
+      // Expected repo check rejects mismatched octolytics meta
+      modernActions.remove();
+      const wrongMeta = document.createElement('meta');
+      wrongMeta.name = 'octolytics-dimension-repository_nwo';
+      wrongMeta.content = 'other/repo';
+      document.head.appendChild(wrongMeta);
+      expect(hasGitHubRepoDomSignals(document, repoCtx)).toBe(false);
+      wrongMeta.content = 'vercel/next.js';
+      expect(hasGitHubRepoDomSignals(document, repoCtx)).toBe(true);
     });
 
-    it('extracts active branch name from DOM when present', () => {
+    it('extracts active branch name from react-app.embeddedData and DOM fallback (P1-03)', () => {
       expect(extractBranchNameFromDom()).toBeNull();
+
+      const script = document.createElement('script');
+      script.type = 'application/json';
+      script.setAttribute('data-target', 'react-app.embeddedData');
+      script.textContent = JSON.stringify({
+        payload: { refInfo: { name: 'feature/demo' } },
+      });
+      document.body.appendChild(script);
+      expect(extractBranchNameFromDom()).toBe('feature/demo');
+
+      script.remove();
       document.body.innerHTML =
         '<div id="branch-select-menu"><summary><span class="css-truncate-target">canary</span></summary></div>';
       expect(extractBranchNameFromDom()).toBe('canary');
@@ -216,15 +243,18 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
       expect(ipynbTools.find((t) => t.id === 'custom:md-only')?.available).toBe(false);
     });
 
-    it('fills up to 4 pinned tools including conditional fallback when needed', () => {
+    it('distinguishes pinned vs suggested quick launch tools', () => {
       const resolved = resolveToolsForContext(DEFAULT_PREFERENCES_V2, repoCtx, null);
-      const pinned = getPinnedTools(resolved, ['codewiki']);
-      expect(pinned).toHaveLength(4);
-      expect(pinned[0].id).toBe('codewiki');
+      const pinned = resolvePopupQuickLaunch(resolved, ['codewiki']);
+      expect(pinned.mode).toBe('pinned');
+      expect(pinned.items.map((t) => t.id)).toEqual(['codewiki']);
 
-      // When only 2 conditional tools remain enabled, getPinnedTools still surfaces them
+      const suggested = resolvePopupQuickLaunch(resolved, []);
+      expect(suggested.mode).toBe('suggested');
+      expect(suggested.items).toHaveLength(4);
+
       const onlyConditional = resolved.filter((t) => t.isConditional);
-      expect(getPinnedTools(onlyConditional, [])).toHaveLength(2);
+      expect(resolvePopupQuickLaunch(onlyConditional, []).items).toHaveLength(2);
     });
   });
 
@@ -448,7 +478,9 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
       expect(shadow?.textContent).toContain('Sourcegraph');
 
       // Clicking disabled row is prevented and does not close popover
-      const disabledRow = shadow?.querySelector<HTMLAnchorElement>('a.gs-tool-row--disabled');
+      const disabledRow = shadow?.querySelector<HTMLButtonElement>('button.gs-tool-row--disabled');
+      expect(disabledRow?.getAttribute('aria-disabled')).toBe('true');
+      expect(disabledRow?.getAttribute('aria-describedby')).toBeTruthy();
       disabledRow?.click();
       expect(onClose).not.toHaveBeenCalled();
 
@@ -513,10 +545,10 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
         expect(onCustomToolAdded).toHaveBeenCalledTimes(1);
       }
 
-      // Escape key closes popover
+      // Escape key closes popover with 'keyboard' reason (restores trigger focus)
       await new Promise((r) => setTimeout(r, 10));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      expect(onClose).toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalledWith('keyboard');
 
       // Quick Add back button & empty tools hint & outside click close
       popover.show(
@@ -545,8 +577,139 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
       document.body.click();
       expect(onClose).toHaveBeenCalled();
 
+      // Keyboard navigation (ArrowDown, ArrowUp, Home, End) & outside-click preservation
+      popover.show(
+        {
+          repoContext: repoCtx,
+          fileContext: null,
+          branchOrRef: 'canary',
+          theme: 'dark',
+          openInNewTab: true,
+          tools: rootTools,
+        },
+        makeRect(60, 700),
+        'header-pill',
+        null
+      );
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      const dialogEl = shadow?.querySelector<HTMLElement>('[role="dialog"]');
+      dialogEl?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      dialogEl?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      dialogEl?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      dialogEl?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+
+      // Quick-Add sample preview vs live preview on repo root (P2-01) + Save & Add flow
+      shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.click();
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      const qaName = shadow?.querySelector<HTMLInputElement>('#gs-qa-name');
+      const qaTpl = shadow?.querySelector<HTMLInputElement>('#gs-qa-template');
+      const qaSave = shadow?.querySelector<HTMLButtonElement>('#gs-qa-save');
+      if (qaName && qaTpl && qaSave) {
+        qaName.value = 'File Viewer';
+        qaTpl.value = 'https://example.com/{owner}/{repo}/{ref}/{filepath}';
+        qaTpl.dispatchEvent(new Event('input'));
+        expect(shadow?.querySelector('#gs-qa-preview')?.textContent).toContain('Sample preview');
+        expect(qaSave.textContent).toContain('Save & Add');
+        qaSave.click();
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      // Quick-Add Save error state + valid Launch on repo root (openInNewTab: false)
+      popover.show(
+        {
+          repoContext: repoCtx,
+          fileContext: null,
+          branchOrRef: null,
+          theme: 'light',
+          openInNewTab: false,
+          tools: rootTools,
+        },
+        makeRect(840, 1200, 100, 32),
+        'header-pill',
+        null
+      );
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      const disabledBtn2 = shadow?.querySelector<HTMLButtonElement>('button.gs-tool-row--disabled');
+      disabledBtn2?.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
+      disabledBtn2?.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+      shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.click();
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      const qaName2 = shadow?.querySelector<HTMLInputElement>('#gs-qa-name');
+      const qaTpl2 = shadow?.querySelector<HTMLInputElement>('#gs-qa-template');
+      const qaSave2 = shadow?.querySelector<HTMLButtonElement>('#gs-qa-save');
+      if (qaName2 && qaTpl2 && qaSave2) {
+        qaName2.value = 'FailSave';
+        qaTpl2.value = 'https://fail.example.com/{owner}/{repo}';
+        qaTpl2.dispatchEvent(new Event('input'));
+        vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Sync busy'));
+        qaSave2.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(shadow?.querySelector('#gs-qa-preview')?.textContent).toContain('Sync busy');
+      }
+
+      // Narrow 320x450 viewport clamp (P1-07) + trigger host update
+      Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: 450, configurable: true });
+      const fakeTrigger = document.createElement('div');
+      popover.setTriggerHost(fakeTrigger);
+      popover.reposition(makeRect(80, 276, 32, 32), 'edge-capsule');
+      const cardEl = shadow?.querySelector<HTMLElement>('.gs-popover');
+      expect(Number.parseInt(cardEl?.style.maxHeight || '0', 10)).toBeLessThanOrEqual(426);
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+
       popover.hide();
       expect(popover.isOpen()).toBe(false);
+    });
+
+    it('mounts RepoTrigger into modern repo-header-actions, blob header bar, and upgrades edge capsule (P1-01)', async () => {
+      Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+      const repoActions = document.createElement('ul');
+      repoActions.setAttribute('data-testid', 'repo-header-actions');
+      repoActions.innerHTML = '<li><button>Star</button></li>';
+      document.body.appendChild(repoActions);
+
+      const remountSpy = vi.fn();
+      const trigger = new RepoTrigger();
+      trigger.onRemount(remountSpy);
+
+      const placed = await trigger.mount('header-pill', 'dark');
+      expect(placed).toBe('header-pill');
+      expect(repoActions.querySelector('li[data-gs-trigger="header-pill"]')).not.toBeNull();
+      expect(remountSpy).toHaveBeenCalled();
+
+      // Mounting again cleans up stale trigger nodes
+      await trigger.mount('edge-capsule', 'light');
+      expect(trigger.getActivePlacement()).toBe('edge-capsule');
+      expect(trigger.canUpgradeToHeader()).toBe(false);
+
+      trigger.unmount();
+      repoActions.remove();
+
+      // Blob page action bar (hidden button skipped, visible button chosen)
+      const blobWrap = document.createElement('div');
+      const hiddenBtn = document.createElement('button');
+      hiddenBtn.setAttribute('data-testid', 'more-file-actions-button');
+      hiddenBtn.getBoundingClientRect = () => makeRect(0, 0, 0, 0);
+      const moreBtn = document.createElement('button');
+      moreBtn.setAttribute('data-testid', 'more-file-actions-button-nav-menu-wide');
+      moreBtn.getBoundingClientRect = () => makeRect(184, 1392, 32, 32);
+      blobWrap.appendChild(hiddenBtn);
+      blobWrap.appendChild(moreBtn);
+      document.body.appendChild(blobWrap);
+
+      const blobPlaced = await trigger.mount('header-pill', 'light');
+      expect(blobPlaced).toBe('header-pill');
+      expect(blobWrap.querySelector('#__github-switcher-trigger-host')).not.toBeNull();
+
+      // Fallback when viewport narrows below 768px, then upgrade check when wide again
+      Object.defineProperty(window, 'innerWidth', { value: 640, configurable: true });
+      await trigger.handleViewportResize();
+      expect(trigger.getActivePlacement()).toBe('edge-capsule');
+      Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+      expect(trigger.canUpgradeToHeader()).toBe(true);
+
+      trigger.unmount();
     });
   });
 
@@ -806,20 +969,300 @@ describe('v2 core engine, DOM signals, icons, and UI components', () => {
       await new Promise((r) => setTimeout(r, 20));
       expect(root.textContent).toContain('Custom Tools (0)');
 
-      // Open form again and verify empty-state preview branch
+      // Verify Test Link clears stale href when switching to Extensions required (P2-04)
       root.querySelector<HTMLButtonElement>('[data-action="open-add-form"]')?.click();
       const freshTpl = root.querySelector<HTMLInputElement>('#gs-custom-template');
-      if (freshTpl) {
+      const freshCond = root.querySelector<HTMLSelectElement>('#gs-custom-condition');
+      const testLink = root.querySelector<HTMLAnchorElement>('#gs-custom-test-link');
+      if (freshTpl && freshCond && testLink) {
+        freshTpl.value = 'https://example.com/{owner}/{repo}';
+        freshTpl.dispatchEvent(new Event('input'));
+        expect(testLink.getAttribute('href')).toContain('https://example.com/');
+
+        freshCond.value = 'extensions';
+        freshCond.dispatchEvent(new Event('change'));
+        expect(testLink.getAttribute('href')).toBeNull();
+        expect(testLink.getAttribute('aria-disabled')).toBe('true');
+
         freshTpl.value = '';
         freshTpl.dispatchEvent(new Event('input'));
         expect(root.textContent).toContain('Waiting for URL');
       }
+
+      // Keyboard reorder built-in tool and verify persistent toast stays mounted (P2-06)
+      const moveDownBtn = root.querySelector<HTMLButtonElement>(
+        '[data-action="move-builtin"][data-builtin-id="github-dev"][data-dir="down"]'
+      );
+      moveDownBtn?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(root.querySelector('#gs-opt-toast')?.textContent).toContain(
+        'Built-in tool order saved'
+      );
+      expect(
+        root.querySelectorAll('.gs-tool-row[data-builtin-id]')[1]?.getAttribute('data-builtin-id')
+      ).toBe('github-dev');
 
       // Reset cancelled via confirm=false does not overwrite
       vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
       root.querySelector<HTMLButtonElement>('[data-action="reset-builtins"]')?.click();
 
       controller.unmount();
+    });
+
+    it('escapes custom tool name/subtitle/urlTemplate in title attributes and preserves form draft on storage sync (P1-02, P1-05)', async () => {
+      const storageListeners: Array<
+        (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void
+      > = [];
+      let store: Record<string, unknown> = {
+        ...cloneDefaultPreferencesV2(),
+        customTools: [
+          {
+            id: 'custom:xss-attr',
+            name: 'Safe "Quoted" Tool',
+            subtitle: 'Sub "onmouseover=alert(1)"',
+            urlTemplate: 'https://example.com/{owner}/{repo}?q="quoted"',
+            enabled: true,
+          },
+        ],
+      };
+
+      Object.defineProperty(globalThis, 'chrome', {
+        value: {
+          storage: {
+            sync: {
+              get: vi.fn(async () => structuredClone(store)),
+              set: vi.fn(async (items: Record<string, unknown>) => {
+                store = { ...store, ...structuredClone(items) };
+              }),
+            },
+            onChanged: {
+              addListener: vi.fn((fn) => storageListeners.push(fn)),
+              removeListener: vi.fn(),
+            },
+          },
+          runtime: {
+            openOptionsPage: vi.fn(),
+            lastError: undefined,
+          },
+        },
+        writable: true,
+        configurable: true,
+      });
+
+      const root = document.createElement('div');
+      document.body.appendChild(root);
+      const controller = new OptionsController(root);
+      await controller.mount();
+
+      // P1-02: No onmouseover attribute injected into DOM
+      expect(root.querySelector('[onmouseover]')).toBeNull();
+      const tplEl = root.querySelector<HTMLElement>('[data-custom-id] .gs-tool-template');
+      expect(tplEl?.getAttribute('title')).toContain('"quoted"');
+
+      // P1-05: Open Add Custom Tool form, type a draft, simulate external storage update -> draft survives!
+      root.querySelector<HTMLButtonElement>('[data-action="open-add-form"]')?.click();
+      const nameInput = root.querySelector<HTMLInputElement>('#gs-custom-name');
+      const tplInput = root.querySelector<HTMLInputElement>('#gs-custom-template');
+      if (nameInput && tplInput) {
+        nameInput.value = 'Unsaved Draft';
+        nameInput.dispatchEvent(new Event('input'));
+        tplInput.value = 'https://draft.example.com/{owner}/{repo}';
+        tplInput.dispatchEvent(new Event('input'));
+      }
+
+      // External toggle from Popup/Popover changes openInNewTab in sync storage
+      store = { ...store, openInNewTab: false };
+      for (const listener of storageListeners) {
+        listener({ openInNewTab: { oldValue: true, newValue: false } }, 'sync');
+      }
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(root.querySelector<HTMLInputElement>('#gs-custom-name')?.value).toBe('Unsaved Draft');
+      expect(root.querySelector<HTMLInputElement>('#gs-custom-template')?.value).toBe(
+        'https://draft.example.com/{owner}/{repo}'
+      );
+
+      controller.unmount();
+    });
+
+    it('shows QUICK LAUNCH · SUGGESTED when no tools are pinned and displays inline error banner in Popup (P2-05)', async () => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const prefsNoPins: UserPreferencesV2 = {
+        ...cloneDefaultPreferencesV2(),
+        pinnedToolIds: [],
+      };
+      const rootTools = resolveToolsForContext(prefsNoPins, repoCtx, null);
+      mountPopupView(
+        container,
+        {
+          preferences: prefsNoPins,
+          context: {
+            repoContext: repoCtx,
+            fileContext: null,
+            branchOrRef: 'main',
+            resolvedTheme: 'dark',
+            toolStates: rootTools,
+          },
+          theme: 'dark',
+          errorMessage: 'Sync storage failed temporarily',
+        },
+        {
+          onLaunchTool: vi.fn(),
+          onToggleNewTab: vi.fn(),
+          onOpenOptions: vi.fn(),
+          onOpenGitHub: vi.fn(),
+        }
+      );
+
+      expect(container.textContent).toContain('QUICK LAUNCH · SUGGESTED');
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Sync storage failed temporarily'
+      );
+
+      // Pinned conditional card locked state + non-repo dark mode
+      const prefsPinnedCond: UserPreferencesV2 = {
+        ...cloneDefaultPreferencesV2(),
+        pinnedToolIds: ['nbviewer', 'githistory'],
+      };
+      const condTools = resolveToolsForContext(prefsPinnedCond, repoCtx, null);
+      const launchSpy = vi.fn();
+      mountPopupView(
+        container,
+        {
+          preferences: prefsPinnedCond,
+          context: {
+            repoContext: repoCtx,
+            fileContext: null,
+            branchOrRef: null,
+            resolvedTheme: 'dark',
+            toolStates: condTools,
+          },
+          theme: 'dark',
+        },
+        {
+          onLaunchTool: launchSpy,
+          onToggleNewTab: vi.fn(),
+          onOpenOptions: vi.fn(),
+          onOpenGitHub: vi.fn(),
+        }
+      );
+      expect(container.textContent).toContain('QUICK LAUNCH · PINNED');
+      container.querySelector<HTMLButtonElement>('.gs-pinned-card--disabled')?.click();
+      expect(launchSpy).not.toHaveBeenCalled();
+
+      // Custom tools keyboard move up/down in Options
+      setupChromeSyncMock({
+        customTools: [
+          {
+            id: 'custom:a',
+            name: 'Alpha',
+            urlTemplate: 'https://alpha.example.com/{owner}/{repo}',
+            enabled: true,
+          },
+          {
+            id: 'custom:b',
+            name: 'Beta',
+            urlTemplate: 'https://beta.example.com/{owner}/{repo}',
+            enabled: true,
+          },
+        ],
+      });
+      const optRoot = document.createElement('div');
+      document.body.appendChild(optRoot);
+      const ctrl = new OptionsController(optRoot);
+      await ctrl.mount();
+      optRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-action="move-custom"][data-custom-id="custom:b"][data-dir="up"]'
+        )
+        ?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(
+        optRoot.querySelectorAll('.gs-tool-row[data-custom-id]')[0]?.getAttribute('data-custom-id')
+      ).toBe('custom:b');
+      optRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-action="move-custom"][data-custom-id="custom:b"][data-dir="down"]'
+        )
+        ?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(
+        optRoot.querySelectorAll('.gs-tool-row[data-custom-id]')[1]?.getAttribute('data-custom-id')
+      ).toBe('custom:b');
+
+      // Delete custom tool cancel branch + edit conditional custom tool prefill
+      vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+      optRoot.querySelector<HTMLButtonElement>('[data-action="delete-custom"]')?.click();
+      expect(optRoot.querySelectorAll('.gs-tool-row[data-custom-id]')).toHaveLength(2);
+
+      // Edit custom tool with fileExtensions prefill
+      setupChromeSyncMock({
+        customTools: [
+          {
+            id: 'custom:ext',
+            name: 'Ext Tool',
+            urlTemplate: 'https://ext.example.com/{owner}/{repo}/{ref}/{filepath}',
+            requiresFilePath: true,
+            fileExtensions: ['ipynb', 'md'],
+            enabled: false,
+          },
+          {
+            id: 'custom:file',
+            name: 'File Only Tool',
+            urlTemplate: 'https://file.example.com/{owner}/{repo}/{ref}/{filepath}',
+            requiresFilePath: true,
+            fileExtensions: [],
+            enabled: true,
+          },
+        ],
+      });
+      await ctrl.mount();
+      optRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-action="edit-custom"][data-custom-id="custom:ext"]'
+        )
+        ?.click();
+      expect(optRoot.querySelector<HTMLSelectElement>('#gs-custom-condition')?.value).toBe(
+        'extensions'
+      );
+      expect(optRoot.querySelector<HTMLInputElement>('#gs-custom-extensions')?.value).toBe(
+        'ipynb, md'
+      );
+
+      optRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-action="edit-custom"][data-custom-id="custom:file"]'
+        )
+        ?.click();
+      expect(optRoot.querySelector<HTMLSelectElement>('#gs-custom-condition')?.value).toBe('file');
+
+      // Storage rejection displays error toast without crashing
+      vi.mocked(chrome.storage.sync.set).mockRejectedValueOnce(new Error('Quota exceeded'));
+      optRoot
+        .querySelector<HTMLButtonElement>('[data-action="set-open-tab"][data-value="false"]')
+        ?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(optRoot.querySelector('#gs-opt-toast')?.textContent).toContain('Quota exceeded');
+
+      // Non-repo dark mode in Popup with 0 custom tools
+      mountPopupView(
+        container,
+        {
+          preferences: cloneDefaultPreferencesV2(),
+          context: null,
+          theme: 'dark',
+        },
+        {
+          onLaunchTool: vi.fn(),
+          onToggleNewTab: vi.fn(),
+          onOpenOptions: vi.fn(),
+          onOpenGitHub: vi.fn(),
+        }
+      );
+      expect(container.textContent).toContain('9 built-in');
+
+      ctrl.unmount();
     });
   });
 });

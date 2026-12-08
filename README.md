@@ -6,11 +6,11 @@
 
 ## What's New in v2.0.0 (GitHub Primer Seamless)
 
-- **Native GitHub Primer Repo Header Entry (`Switch ▾`)**: Sits natively at 32px height beside `Pin / Watch / Fork / Star` inside `ul.pagehead-actions` (with an optional clean 32px **Edge Capsule** fallback selectable in Settings or auto-enabled below 768px).
-- **Grouped Non-Occluding Shadow DOM Popover (`336px`)**: Organized into **AI UNDERSTAND**, **INSTANT IDE** (3-column compact tiles), **FILE & HISTORY** (contextual unlock with hover tooltips), and **CUSTOM** — anchored cleanly beneath the trigger so your file tree and code preview remain 100% unobstructed.
-- **Keyboard Shortcut (`Alt+G`)**: Toggle the launcher popover anywhere on a GitHub repository page (ignored automatically inside inputs and editors).
-- **Chrome Toolbar Popup (`340px`)**: `2×2` Pinned Quick Launch grid + remaining tools + automatic GitHub Dark/Light theme sync + gentle privacy-reassuring empty state on non-repository tabs — built with **zero extra permissions** via `GS_GET_CONTEXT` tab messaging.
-- **Custom URL Templates**: Create, reorder, edit, and validate custom tools in Settings or right inside the popover's inline **+ Add Custom Tool** drawer using `{owner}`, `{repo}`, `{ref}`, and `{filepath}` placeholders with strict `https://` / `http://` security validation.
+- **Native GitHub Primer Repo Header Entry (`Switch ▾`)**: Sits natively at 32px height inside GitHub's modern `ul[data-testid="repo-header-actions"]`, `ul.pagehead-actions`, or `/blob/` right file action bar (with an optional right-anchored 32px **Edge Capsule** fallback selectable in Settings or auto-enabled below 768px so the left file tree is never occluded).
+- **Grouped Non-Occluding Shadow DOM Popover (`336px`)**: Organized into **AI UNDERSTAND**, **INSTANT IDE** (3-column compact tiles), **FILE & HISTORY** (contextual unlock with hover/focus tooltips), and **CUSTOM** — anchored cleanly beneath the trigger so your file tree and code preview remain 100% unobstructed.
+- **Keyboard Shortcut (`Alt+G`) & Full Accessibility**: Toggle the launcher popover anywhere on a GitHub repository page (automatically ignored inside editable inputs and Shadow DOM form controls), navigate items with `ArrowUp`/`ArrowDown`/`Home`/`End`, and press `Esc` to restore trigger focus.
+- **Chrome Toolbar Popup (`340px`)**: `2×2` Pinned/Suggested Quick Launch grid + remaining tools + automatic GitHub Dark/Light theme sync + gentle privacy-reassuring empty state on non-repository tabs — built with **zero extra permissions** via `GS_GET_CONTEXT` tab messaging.
+- **Custom URL Templates**: Quick-add repo or file URL templates inline from the popover's **+ Add Custom Tool** drawer, and manage full ordering, editing, extension filters, and live test links in Settings using `{owner}`, `{repo}`, `{ref}`, and `{filepath}` placeholders with strict `https://` / `http://` security validation.
 - **Wired Open-in-New-Tab Switch**: Live New Tab vs. Current Tab control synced across the popover, toolbar popup, and Settings page.
 - **Automatic Dark & Light Theme Sync**: Reads GitHub's `<html data-color-mode>` attribute in real time (or override to Light / Dark in Settings).
 - **Smarter Route & DOM Filtering**: Excludes non-repository GitHub routes (`/copilot/c/...`, `/settings/...`, `/orgs/...`, `/education/...`, `/skills/...`, `/mcp/...`, etc.), cleans query/hash segments via `new URL()`, and verifies positive repository DOM markers.
@@ -82,27 +82,27 @@ GitHub-Switcher/
 │   ├── PUBLISHING_CHECKLIST.md
 │   └── RELEASE_GUIDE.md
 ├── src/
-│   ├── background.ts                           # Minimal MV3 service worker (openOptionsPage)
-│   ├── contents/index.ts                       # Repo detection, SPA observer, theme sync & messaging
+│   ├── background.ts                           # MV3 service worker (serialized storage write queue & openOptionsPage)
+│   ├── contents/index.ts                       # Repo detection, late-hydration & SPA observer, theme sync & messaging
 │   ├── lib/
 │   │   ├── config.ts                           # Built-in tools metadata & v1<->v2 maps
-│   │   ├── detectGithub.ts                     # URL parser, reserved namespaces & DOM guard
+│   │   ├── detectGithub.ts                     # URL parser, multi-segment ref disambiguation & DOM guard
 │   │   ├── icons.ts                            # Pure vector 20x20 tool & Prism Portal SVGs
 │   │   ├── optionsStateManager.ts              # Preferences, pinning & custom tool CRUD
-│   │   ├── storage.ts                          # Schema v2 storage, v1->v2 migration & quota check
+│   │   ├── storage.ts                          # Schema v2 storage, serialized mutations, v1->v2 migration & quota check
 │   │   ├── theme.ts                            # GitHub color-mode resolver & MutationObserver
-│   │   ├── toolStateManager.ts                 # Contextual tool state & pinned selector
+│   │   ├── toolStateManager.ts                 # Contextual tool state & pinned/suggested selector
 │   │   ├── types.ts                            # Strict TypeScript contracts
-│   │   ├── urlGenerator.ts                     # Placeholder replacement & safe URL generation
-│   │   └── urlValidator.ts                     # Strict http(s) & placeholder XSS validator
+│   │   ├── urlGenerator.ts                     # Single-encode placeholder replacement & URL component merging
+│   │   └── urlValidator.ts                     # Strict http(s), credentials, control-char & placeholder validator
 │   ├── options/                                # 920px Primer Clean Options controller & CSS
 │   ├── options.tsx                             # Plasmo Options page entry
 │   ├── popup/                                  # 340px Toolbar Popup view & CSS
 │   ├── popup.tsx                               # Plasmo Popup page entry
 │   ├── ui/
 │   │   ├── LauncherPopover.ts                  # 336px Shadow DOM grouped popover + Quick-Add
-│   │   └── RepoTrigger.ts                      # Native Header Pill + Edge Capsule fallback
-│   └── utils/                                  # Logger & positioning utilities
+│   │   └── RepoTrigger.ts                      # Native Header/Blob Pill + right-edge Capsule fallback
+│   └── utils/                                  # Logger utility
 └── tests/unit/                                 # Comprehensive Vitest unit test suites
 ```
 

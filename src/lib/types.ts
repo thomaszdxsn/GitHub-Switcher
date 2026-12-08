@@ -172,48 +172,6 @@ export interface UserPreferences {
 }
 
 /**
- * UI state for the popover / dropdown menu
- */
-export interface MenuState {
-  /** Whether the menu is currently visible */
-  isOpen: boolean;
-
-  /** Menu positioning strategy */
-  position: 'bottom-right' | 'top-right';
-
-  /** Current keyboard navigation index (-1 = no focus) */
-  focusedItemIndex: number;
-}
-
-/**
- * Calculated menu position with coordinates
- */
-export interface MenuPosition {
-  /** Absolute top position in pixels */
-  top: number;
-
-  /** Absolute left position in pixels */
-  left: number;
-
-  /** Positioning strategy used */
-  position: 'bottom-right' | 'top-right';
-}
-
-/**
- * Tool with generated URL for current repository
- */
-export interface GeneratedToolLink {
-  /** Tool configuration */
-  tool: import('./config').ToolEntry;
-
-  /** Generated absolute URL */
-  url: string;
-
-  /** Whether this tool is enabled in user preferences */
-  enabled: boolean;
-}
-
-/**
  * Log message structure
  */
 export interface LogMessage {
@@ -223,23 +181,6 @@ export interface LogMessage {
   message: string;
   /** Timestamp when message was created */
   timestamp: number;
-}
-
-/**
- * Tool state: enabled/disabled status for a tool in specific file context
- */
-export interface ToolState {
-  /** Tool name (unique identifier) */
-  toolName: string;
-
-  /** Whether the tool is enabled */
-  enabled: boolean;
-
-  /** Generated target URL (only when enabled) */
-  url: string | null;
-
-  /** Reason for being disabled (only when disabled) */
-  disabledReason: string | null;
 }
 
 /**

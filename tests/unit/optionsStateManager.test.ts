@@ -1,289 +1,177 @@
 /**
- * Unit tests for optionsStateManager
+ * Unit tests for v2 optionsStateManager
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_BUILTIN_ORDER } from '@/lib/config';
 import * as optionsStateManager from '@/lib/optionsStateManager';
-import * as storage from '@/lib/storage';
+import { cloneDefaultPreferencesV2 } from '@/lib/storage';
+import type { UserPreferencesV2 } from '@/lib/types';
 
-// Mock storage module
-vi.mock('@/lib/storage', () => ({
-  loadPreferences: vi.fn(),
-  savePreferences: vi.fn(),
-  DEFAULT_PREFERENCES: {
-    enabledTools: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    openInNewTab: false,
-  },
-}));
-
-describe('optionsStateManager', () => {
-  const DEFAULT_PREFS = {
-    enabledTools: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    openInNewTab: false,
+function setupMockSyncStorage(initial?: Partial<UserPreferencesV2>) {
+  let store: Record<string, unknown> = {
+    ...cloneDefaultPreferencesV2(),
+    ...(initial || {}),
   };
 
+  Object.defineProperty(globalThis, 'chrome', {
+    value: {
+      storage: {
+        sync: {
+          get: vi.fn(async () => structuredClone(store)),
+          set: vi.fn(async (items: Record<string, unknown>) => {
+            store = { ...store, ...structuredClone(items) };
+          }),
+        },
+      },
+    },
+    writable: true,
+    configurable: true,
+  });
+
+  return { getStore: () => store };
+}
+
+describe('optionsStateManager (v2)', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    setupMockSyncStorage();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  describe('toggleToolEnabled', () => {
-    it('should enable a disabled tool (add to enabledTools)', async () => {
-      // Mock current state: tool 1 is disabled
-      const currentPreferences = {
-        enabledTools: [2, 3, 4, 5, 6, 7, 8, 9],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-      vi.mocked(storage.loadPreferences).mockResolvedValue(currentPreferences);
-      vi.mocked(storage.savePreferences).mockResolvedValue();
+  it('loads v2 preferences and updates general settings', async () => {
+    const initial = await optionsStateManager.loadPreferencesForOptions();
+    expect(initial.config.openInNewTab).toBe(true);
+    expect(initial.config.triggerPlacement).toBe('header-pill');
+    expect(initial.config.themeMode).toBe('match-github');
+    expect(initial.hasWarning).toBe(false);
 
-      // Enable tool 1 (enabled = true)
-      await optionsStateManager.toggleToolEnabled(1, true);
-
-      // Should save with tool 1 added
-      expect(storage.savePreferences).toHaveBeenCalledWith({
-        enabledTools: [2, 3, 4, 5, 6, 7, 8, 9, 1],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      });
+    const updated = await optionsStateManager.updateGeneralPreferences({
+      openInNewTab: false,
+      triggerPlacement: 'edge-capsule',
+      themeMode: 'dark',
     });
-
-    it('should disable an enabled tool (remove from enabledTools)', async () => {
-      // Mock current state: all tools enabled
-      const currentPreferences = {
-        enabledTools: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-      vi.mocked(storage.loadPreferences).mockResolvedValue(currentPreferences);
-      vi.mocked(storage.savePreferences).mockResolvedValue();
-
-      // Disable tool 1 (enabled = false)
-      await optionsStateManager.toggleToolEnabled(1, false);
-
-      // Should save with tool 1 removed
-      expect(storage.savePreferences).toHaveBeenCalledWith({
-        enabledTools: [2, 3, 4, 5, 6, 7, 8, 9],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      });
-    });
-
-    it('should throw error when disabling the last enabled tool', async () => {
-      // Mock current state: only tool 1 is enabled
-      const currentPreferences = {
-        enabledTools: [1],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-      vi.mocked(storage.loadPreferences).mockResolvedValue(currentPreferences);
-
-      // Attempt to disable the last tool (enabled = false)
-      await expect(optionsStateManager.toggleToolEnabled(1, false)).rejects.toThrow(
-        '至少需要保留一个工具启用'
-      );
-
-      // Should NOT save anything
-      expect(storage.savePreferences).not.toHaveBeenCalled();
-    });
-
-    it('should not change enabledTools when enabling already enabled tool', async () => {
-      // Mock current state: tool 1 is already enabled
-      const currentPreferences = {
-        enabledTools: [1, 2, 3],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-      vi.mocked(storage.loadPreferences).mockResolvedValue(currentPreferences);
-      vi.mocked(storage.savePreferences).mockResolvedValue();
-
-      // Enable tool 1 again (enabled = true)
-      await optionsStateManager.toggleToolEnabled(1, true);
-
-      // Should save with same enabledTools (no duplicate)
-      expect(storage.savePreferences).toHaveBeenCalledWith({
-        enabledTools: [1, 2, 3],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      });
-    });
+    expect(updated.openInNewTab).toBe(false);
+    expect(updated.triggerPlacement).toBe('edge-capsule');
+    expect(updated.themeMode).toBe('dark');
   });
 
-  describe('loadToolConfigurationForOptions', () => {
-    it('should load tool configuration with user preferences', async () => {
-      const mockPreferences = {
-        enabledTools: [1, 3, 5],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: true,
-      };
-      vi.mocked(storage.loadPreferences).mockResolvedValue(mockPreferences);
+  it('toggles built-in tools and blocks disabling the last enabled tool', async () => {
+    const afterDisable = await optionsStateManager.toggleBuiltinToolEnabled('deepwiki', false);
+    expect(afterDisable.disabledBuiltins).toContain('deepwiki');
 
-      const result = await optionsStateManager.loadToolConfigurationForOptions();
+    const afterEnable = await optionsStateManager.toggleBuiltinToolEnabled('deepwiki', true);
+    expect(afterEnable.disabledBuiltins).not.toContain('deepwiki');
 
-      expect(result.config.enabledTools).toEqual([1, 3, 5]);
-      expect(result.config.toolOrder).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
-      expect(storage.loadPreferences).toHaveBeenCalledTimes(1);
+    // Disable 8 of 9 built-ins with no custom tools
+    setupMockSyncStorage({
+      disabledBuiltins: [
+        'deepwiki',
+        'codewiki',
+        'codesandbox',
+        'stackblitz',
+        'nbviewer',
+        'gitdiagram',
+        'gitingest',
+        'githistory',
+      ],
+      customTools: [],
     });
 
-    it('should use default values when preferences have corrupted data', async () => {
-      // Corrupted data: empty enabledTools
-      const corruptedPrefs = {
-        enabledTools: [],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-      vi.mocked(storage.loadPreferences).mockResolvedValue(corruptedPrefs);
-
-      const result = await optionsStateManager.loadToolConfigurationForOptions();
-
-      // Should return default preferences
-      expect(result.config.enabledTools).toEqual(DEFAULT_PREFS.enabledTools);
-      expect(result.config.toolOrder).toEqual(DEFAULT_PREFS.toolOrder);
-      expect(result.hasWarning).toBe(false); // No warning if enabledTools was empty
-    });
+    await expect(optionsStateManager.toggleBuiltinToolEnabled('github-dev', false)).rejects.toThrow(
+      /At least one tool/
+    );
   });
 
-  describe('saveToolOrder', () => {
-    it('should save new tool order to storage', async () => {
-      const currentPreferences = DEFAULT_PREFS;
-      vi.mocked(storage.loadPreferences).mockResolvedValue(currentPreferences);
-      vi.mocked(storage.savePreferences).mockResolvedValue();
+  it('saves valid built-in order, rejects invalid order, and resets defaults while keeping custom tools', async () => {
+    const reversed = [...DEFAULT_BUILTIN_ORDER].reverse();
+    const reordered = await optionsStateManager.saveBuiltinToolOrder(reversed);
+    expect(reordered.builtinOrder).toEqual(reversed);
 
-      const newOrder = [9, 8, 7, 6, 5, 4, 3, 2, 1];
-      await optionsStateManager.saveToolOrder(newOrder);
+    await expect(optionsStateManager.saveBuiltinToolOrder(['github-dev'])).rejects.toThrow(
+      /9 unique/
+    );
 
-      expect(storage.savePreferences).toHaveBeenCalledWith({
-        enabledTools: DEFAULT_PREFS.enabledTools,
-        toolOrder: newOrder,
-        openInNewTab: false,
-      });
+    const { created } = await optionsStateManager.addCustomTool({
+      name: 'Sourcegraph',
+      urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
     });
+    expect(created.name).toBe('Sourcegraph');
 
-    it('should throw error for invalid tool order (missing tools)', async () => {
-      const invalidOrder = [1, 2, 3]; // Only 3 tools
-
-      await expect(optionsStateManager.saveToolOrder(invalidOrder)).rejects.toThrow(
-        'Invalid tool order: must contain all 9 unique tool IDs (1-9)'
-      );
-
-      expect(storage.savePreferences).not.toHaveBeenCalled();
-    });
-
-    it('should throw error for invalid tool order (duplicate tools)', async () => {
-      const invalidOrder = [1, 1, 2, 3, 4, 5, 6, 7, 8]; // Duplicate 1, missing 9
-
-      await expect(optionsStateManager.saveToolOrder(invalidOrder)).rejects.toThrow(
-        'Invalid tool order: must contain all 9 unique tool IDs (1-9)'
-      );
-
-      expect(storage.savePreferences).not.toHaveBeenCalled();
-    });
+    const reset = await optionsStateManager.resetBuiltinDefaults();
+    expect(reset.builtinOrder).toEqual([...DEFAULT_BUILTIN_ORDER]);
+    expect(reset.disabledBuiltins).toEqual([]);
+    expect(reset.customTools).toHaveLength(1);
+    expect(reset.customTools[0].id).toBe(created.id);
   });
 
-  describe('resetToDefault', () => {
-    it('should reset to default configuration', async () => {
-      vi.mocked(storage.savePreferences).mockResolvedValue();
+  it('enforces max 4 pinned tools and allows unpin + pin swap', async () => {
+    const limitResult = await optionsStateManager.toggleToolPinned('stackblitz');
+    expect(limitResult.limitReached).toBe(true);
+    expect(limitResult.pinned).toBe(false);
 
-      await optionsStateManager.resetToDefault();
+    const unpinned = await optionsStateManager.toggleToolPinned('gitdiagram');
+    expect(unpinned.limitReached).toBe(false);
+    expect(unpinned.pinned).toBe(false);
 
-      expect(storage.savePreferences).toHaveBeenCalledWith(storage.DEFAULT_PREFERENCES);
-    });
+    const pinned = await optionsStateManager.toggleToolPinned('stackblitz');
+    expect(pinned.limitReached).toBe(false);
+    expect(pinned.pinned).toBe(true);
+    expect(pinned.preferences.pinnedToolIds).toContain('stackblitz');
   });
 
-  describe('getToolOrder', () => {
-    it('should return custom tool order when set', () => {
-      const mockPreferences = {
-        enabledTools: DEFAULT_PREFS.enabledTools,
-        toolOrder: [3, 2, 1, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-
-      const result = optionsStateManager.getToolOrder(mockPreferences);
-
-      expect(result).toEqual([3, 2, 1, 4, 5, 6, 7, 8, 9]);
+  it('supports full custom tool CRUD, reordering, and preserves disabled state on edit', async () => {
+    const { created: first } = await optionsStateManager.addCustomTool({
+      name: 'Sourcegraph',
+      subtitle: 'Code search',
+      urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
     });
-
-    it('should return default order when toolOrder is undefined', () => {
-      const mockPreferences = {
-        enabledTools: DEFAULT_PREFS.enabledTools,
-        toolOrder: undefined,
-        openInNewTab: false,
-      };
-
-      const result = optionsStateManager.getToolOrder(mockPreferences);
-
-      expect(result).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const { created: second } = await optionsStateManager.addCustomTool({
+      name: 'Gitpod',
+      urlTemplate: 'https://gitpod.io/#https://github.com/{owner}/{repo}',
+      requiresFilePath: true,
+      fileExtensions: ['.ts', 'TSX'],
     });
+    expect(second.fileExtensions).toEqual(['ts', 'tsx']);
+
+    // Disable second tool, then edit its name — enabled must remain false
+    await optionsStateManager.toggleCustomToolEnabled(second.id, false);
+    const edited = await optionsStateManager.updateCustomTool(second.id, {
+      name: 'Gitpod Cloud',
+      urlTemplate: 'https://gitpod.io/#https://github.com/{owner}/{repo}',
+      requiresFilePath: true,
+      fileExtensions: ['ts'],
+    });
+    const editedTool = edited.customTools.find((t) => t.id === second.id);
+    expect(editedTool?.name).toBe('Gitpod Cloud');
+    expect(editedTool?.enabled).toBe(false);
+
+    // Reorder custom tools
+    const reordered = await optionsStateManager.reorderCustomTools([second.id, first.id]);
+    expect(reordered.customTools.map((t) => t.id)).toEqual([second.id, first.id]);
+
+    // Delete first tool
+    const afterDelete = await optionsStateManager.deleteCustomTool(first.id);
+    expect(afterDelete.customTools).toHaveLength(1);
   });
 
-  describe('validateToolConfiguration', () => {
-    it('should return valid configuration unchanged', () => {
-      const validConfig = {
-        enabledTools: [1, 2, 3],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-
-      const result = optionsStateManager.validateToolConfiguration(validConfig);
-
-      expect(result).toEqual(validConfig);
+  it('rejects disabling the last enabled custom tool when all built-ins are disabled', async () => {
+    setupMockSyncStorage({
+      disabledBuiltins: [...DEFAULT_BUILTIN_ORDER],
+      customTools: [
+        {
+          id: 'custom:only-one',
+          name: 'Only Tool',
+          urlTemplate: 'https://example.com/{owner}/{repo}',
+          enabled: true,
+        },
+      ],
     });
 
-    it('should fix invalid enabledTools (invalid IDs)', () => {
-      const invalidConfig = {
-        enabledTools: [1, 2, 10, -1, 5], // 10 and -1 are invalid
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-
-      const result = optionsStateManager.validateToolConfiguration(invalidConfig);
-
-      expect(result.enabledTools).toEqual([1, 2, 5]); // Invalid IDs removed
-      expect(result.toolOrder).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    });
-
-    it('should fix invalid toolOrder (missing tools)', () => {
-      const invalidConfig = {
-        enabledTools: [1, 2, 3],
-        toolOrder: [1, 2, 3], // Missing tools 4-9
-        openInNewTab: false,
-      };
-
-      const result = optionsStateManager.validateToolConfiguration(invalidConfig);
-
-      expect(result.enabledTools).toEqual([1, 2, 3]);
-      expect(result.toolOrder).toBeUndefined(); // Resets to undefined (default)
-    });
-
-    it('should fix empty enabledTools to default', () => {
-      const invalidConfig = {
-        enabledTools: [],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-
-      const result = optionsStateManager.validateToolConfiguration(invalidConfig);
-
-      // Should return DEFAULT_PREFERENCES
-      expect(result).toEqual(storage.DEFAULT_PREFERENCES);
-    });
-
-    it('should remove duplicate tool IDs from enabledTools', () => {
-      const invalidConfig = {
-        enabledTools: [1, 2, 2, 3, 3, 3],
-        toolOrder: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        openInNewTab: false,
-      };
-
-      const result = optionsStateManager.validateToolConfiguration(invalidConfig);
-
-      expect(result.enabledTools).toEqual([1, 2, 3]); // Duplicates removed
-    });
+    await expect(
+      optionsStateManager.toggleCustomToolEnabled('custom:only-one', false)
+    ).rejects.toThrow(/At least one tool/);
   });
 });

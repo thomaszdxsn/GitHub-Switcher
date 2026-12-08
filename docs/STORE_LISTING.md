@@ -76,21 +76,25 @@ GitHub Switcher adds a native Switch button right next to Watch, Fork, and Star 
   Used solely by the content script on GitHub repository pages to parse {owner}, {repo}, {ref}, and {filepath} from the current repository URL, detect GitHub's light/dark theme attribute, inject the native launcher button cleanly into the repository page header, and provide active repository context to the toolbar popup via in-page messaging. No page content or user credentials are collected or transmitted.
   ```
 - **Data Usage Disclosures**: No user data collected / Does not sell or transfer user data.
-- **Privacy Policy URL**: `https://thomaszdxsn.github.io/GitHub-Switcher/PRIVACY_POLICY.html`
+- **Privacy Policy URL**: `https://thomaszdxsn.github.io/GitHub-Switcher/PRIVACY_POLICY.html` *(requires GitHub Pages enabled on `main` / `/docs` before CWS submission; static `docs/PRIVACY_POLICY.html` is included in this repo)*
 - **Support URL**: `https://github.com/thomaszdxsn/GitHub-Switcher/issues`
 - **Homepage URL**: `https://github.com/thomaszdxsn/GitHub-Switcher`
 
 ---
 
-## Store Visual Assets (`assets/store/`, 24-bit RGB PNG, No Alpha)
+## Store Visual Assets (`assets/store/`)
 
-| Asset | File | Dimensions | Description |
+- **Store Icon (`RGBA` PNG with 16px transparent padding)**: `assets/store/store-icon-128.png` (`128×128` RGBA, `96×96` Prism Portal artwork centered)
+- **Screenshots & Promo Tiles (`24-bit RGB` PNG, no alpha channel)**:
+
+| Asset | File | Dimensions | CWS Slot / Notes |
 |---|---|---|---|
-| Screenshot 1 | `assets/store/screenshot-1-repo-dark.png` | `1280×800` RGB | GitHub Dark repo header `Switch ▾` + grouped 336px Shadow DOM popover |
-| Screenshot 2 | `assets/store/screenshot-2-ipynb-unlocked.png` | `1280×800` RGB | GitHub Light `.ipynb` view with `nbviewer` & `githistory` unlocked (`2 Ready`) |
+| Store Icon | `assets/store/store-icon-128.png` | `128×128` RGBA | Chrome Web Store icon (96×96 graphic + 16px transparent margin) |
+| Screenshot 1 | `assets/store/screenshot-1-repo-dark.png` | `1280×800` RGB | Live GitHub Dark repo header `Switch ▾` + grouped 336px Shadow DOM popover |
+| Screenshot 2 | `assets/store/screenshot-2-ipynb-unlocked.png` | `1280×800` RGB | Live GitHub Light `.ipynb` view with `nbviewer` & `githistory` unlocked (`2 Ready`) |
 | Screenshot 3 | `assets/store/screenshot-3-toolbar-popup.png` | `1280×800` RGB | 340px Chrome Toolbar Popup in Dark Repo, Light `.ipynb`, and Empty states |
 | Screenshot 4 | `assets/store/screenshot-4-options-custom-tools.png` | `1280×800` RGB | 920px Primer Clean Options with Built-in Tools & Custom URL Builder live preview |
 | Screenshot 5 | `assets/store/screenshot-5-privacy-quick-add.png` | `1280×800` RGB | Storage-only privacy highlights & inline `+ Add Custom Tool` popover drawer |
-| Small Promo Tile | `assets/store/small-promo-440x280.png` | `440×280` RGB | Prism Portal brand icon + "GitHub Switcher" + "9+ Dev & AI Tools in One Click" |
-| Large Promo Tile | `assets/store/large-promo-920x680.png` | `920×680` RGB | Dark repo launcher + Light toolbar popup showcase |
-| Marquee Promo Tile | `assets/store/marquee-promo-1400x560.png` | `1400×560` RGB | Wide featured banner pairing Dark & Light GitHub Primer seamless views |
+| Small Promo Tile | `assets/store/small-promo-440x280.png` | `440×280` RGB | **CWS Small promo tile slot** |
+| Marquee Promo Tile | `assets/store/marquee-promo-1400x560.png` | `1400×560` RGB | **CWS Marquee promo tile slot** |
+| Large Promo Graphic | `assets/store/large-promo-920x680.png` | `920×680` RGB | Internal design / marketing asset (not an active CWS upload slot) |

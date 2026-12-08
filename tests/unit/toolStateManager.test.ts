@@ -1,622 +1,159 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import type { ToolEntry } from '@/lib/config';
-import { clearCache, computeAllToolStates, computeToolState } from '@/lib/toolStateManager';
-import type { FileContext } from '@/lib/types';
+import { describe, expect, it } from 'vitest';
+import { cloneDefaultPreferencesV2, DEFAULT_PREFERENCES_V2 } from '@/lib/storage';
+import {
+  formatConditionBadge,
+  resolvePopupQuickLaunch,
+  resolveToolsForContext,
+} from '@/lib/toolStateManager';
+import type { FileContext, RepositoryContext, UserPreferencesV2 } from '@/lib/types';
 
-describe('toolStateManager', () => {
-  beforeEach(() => {
-    // 清除缓存，确保每个测试独立 Clear cache for test isolation
-    clearCache();
+describe('toolStateManager (v2)', () => {
+  const repoCtx: RepositoryContext = {
+    owner: 'microsoft',
+    repo: 'vscode',
+    currentUrl: 'https://github.com/microsoft/vscode',
+  };
+
+  const mdFileCtx: FileContext = {
+    owner: 'microsoft',
+    repo: 'vscode',
+    ref: 'main',
+    filePath: 'README.md',
+    extension: 'md',
+    query: null,
+    hash: null,
+    currentUrl: 'https://github.com/microsoft/vscode/blob/main/README.md',
+  };
+
+  const ipynbFileCtx: FileContext = {
+    owner: 'jupyter',
+    repo: 'notebook',
+    ref: 'main',
+    filePath: 'docs/source/examples/Notebook/Running%20Code.ipynb',
+    extension: 'ipynb',
+    query: null,
+    hash: null,
+    currentUrl:
+      'https://github.com/jupyter/notebook/blob/main/docs/source/examples/Notebook/Running%20Code.ipynb',
+  };
+
+  it('formats condition badges for repo-wide, file-only, 1, 2, and 3+ extensions', () => {
+    expect(formatConditionBadge(false, [])).toBeNull();
+    expect(formatConditionBadge(true, [])).toBe('File path only');
+    expect(formatConditionBadge(true, ['ipynb'])).toBe('.ipynb only');
+    expect(formatConditionBadge(true, ['md', 'mdx'])).toBe('.md, .mdx');
+    expect(formatConditionBadge(true, ['ts', 'tsx', 'js'])).toBe('.ts +2');
   });
 
-  // T020: 文件页面启用 githistory（≥2 个测试）
-  describe('githistory tool on file pages', () => {
-    const githistoryTool: ToolEntry = {
-      name: 'githistory',
-      urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}',
-      order: 9,
-      iconPath: 'logo/githistory-16x16.png',
-      enableCondition: {
-        requiresFilePath: true,
-        fileExtensions: [], // 空数组 = 支持所有扩展名
-      },
+  it('keeps githistory and nbviewer locked on repository root and unlocks them appropriately on file pages', () => {
+    const rootTools = resolveToolsForContext(DEFAULT_PREFERENCES_V2, repoCtx, null);
+    expect(rootTools).toHaveLength(9);
+
+    const githubDev = rootTools.find((t) => t.id === 'github-dev');
+    expect(githubDev?.available).toBe(true);
+    expect(githubDev?.url).toBe('https://github.dev/microsoft/vscode');
+
+    const githistoryRoot = rootTools.find((t) => t.id === 'githistory');
+    expect(githistoryRoot?.available).toBe(false);
+    expect(githistoryRoot?.conditionBadge).toBe('File path only');
+    expect(githistoryRoot?.disabledTitle).toBe('Requires a file path');
+
+    const nbviewerRoot = rootTools.find((t) => t.id === 'nbviewer');
+    expect(nbviewerRoot?.available).toBe(false);
+    expect(nbviewerRoot?.conditionBadge).toBe('.ipynb only');
+
+    // Markdown file unlocks githistory, keeps nbviewer locked with filename explanation
+    const mdTools = resolveToolsForContext(DEFAULT_PREFERENCES_V2, repoCtx, mdFileCtx);
+    const githistoryMd = mdTools.find((t) => t.id === 'githistory');
+    expect(githistoryMd?.available).toBe(true);
+    expect(githistoryMd?.url).toBe(
+      'https://github.githistory.xyz/microsoft/vscode/blob/main/README.md'
+    );
+    expect(githistoryMd?.unlockedSubtitle).toBe('Browse file commit evolution');
+
+    const nbviewerMd = mdTools.find((t) => t.id === 'nbviewer');
+    expect(nbviewerMd?.available).toBe(false);
+    expect(nbviewerMd?.disabledTooltip).toContain('README.md');
+
+    // .ipynb file unlocks both githistory and nbviewer without double-encoding %20
+    const nbRepo: RepositoryContext = {
+      owner: 'jupyter',
+      repo: 'notebook',
+      currentUrl: 'https://github.com/jupyter/notebook',
     };
-
-    it('should enable githistory on markdown file page', () => {
-      const fileContext: FileContext = {
-        owner: 'microsoft',
-        repo: 'vscode',
-        ref: 'main',
-        filePath: 'README.md',
-        extension: 'md',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/microsoft/vscode/blob/main/README.md',
-      };
-
-      const result = computeToolState(githistoryTool, fileContext);
-
-      expect(result.enabled).toBe(true);
-      expect(result.toolName).toBe('githistory');
-      expect(result.url).toBe('https://github.githistory.xyz/microsoft/vscode/blob/main/README.md');
-      expect(result.disabledReason).toBeNull();
-    });
-
-    it('should enable githistory on TypeScript file page', () => {
-      const fileContext: FileContext = {
-        owner: 'facebook',
-        repo: 'react',
-        ref: 'main',
-        filePath: 'packages/react/src/React.js',
-        extension: 'js',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/facebook/react/blob/main/packages/react/src/React.js',
-      };
-
-      const result = computeToolState(githistoryTool, fileContext);
-
-      expect(result.enabled).toBe(true);
-      expect(result.url).toBe(
-        'https://github.githistory.xyz/facebook/react/blob/main/packages/react/src/React.js'
-      );
-    });
-
-    it('should enable githistory on files with no extension', () => {
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'Dockerfile',
-        extension: '',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/Dockerfile',
-      };
-
-      const result = computeToolState(githistoryTool, fileContext);
-
-      expect(result.enabled).toBe(true);
-    });
+    const ipynbTools = resolveToolsForContext(DEFAULT_PREFERENCES_V2, nbRepo, ipynbFileCtx);
+    const nbviewerOk = ipynbTools.find((t) => t.id === 'nbviewer');
+    expect(nbviewerOk?.available).toBe(true);
+    expect(nbviewerOk?.url).toBe(
+      'https://nbviewer.org/github/jupyter/notebook/blob/main/docs/source/examples/Notebook/Running%20Code.ipynb'
+    );
+    expect(ipynbTools.find((t) => t.id === 'githistory')?.available).toBe(true);
   });
 
-  // T021: 非文件页面禁用 githistory（≥2 个测试）
-  describe('githistory tool on non-file pages', () => {
-    const githistoryTool: ToolEntry = {
-      name: 'githistory',
-      urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}',
-      order: 9,
-      iconPath: 'logo/githistory-16x16.png',
-      enableCondition: {
-        requiresFilePath: true,
-        fileExtensions: [],
-      },
-    };
-
-    it('should disable githistory on repository homepage (null context)', () => {
-      const result = computeToolState(githistoryTool, null);
-
-      expect(result.enabled).toBe(false);
-      expect(result.toolName).toBe('githistory');
-      expect(result.url).toBeNull();
-      expect(result.disabledReason).toBe('仅适用于文件页面');
-    });
-
-    it('should disable githistory when context is null (directory page)', () => {
-      const result = computeToolState(githistoryTool, null);
-
-      expect(result.enabled).toBe(false);
-      expect(result.disabledReason).toBe('仅适用于文件页面');
-    });
+  it('marks all tools unavailable when not on a GitHub repository page', () => {
+    const noCtxTools = resolveToolsForContext(DEFAULT_PREFERENCES_V2, null, null);
+    expect(noCtxTools).toHaveLength(9);
+    expect(noCtxTools.every((t) => !t.available && t.url === null)).toBe(true);
   });
 
-  // T022: .ipynb 文件启用 nbviewer（≥2 个测试）
-  describe('nbviewer tool on .ipynb files', () => {
-    const nbviewerTool: ToolEntry = {
-      name: 'nbviewer',
-      urlTemplate: 'https://nbviewer.org/github/{owner}/{repo}/blob/{ref}/{filepath}',
-      order: 6,
-      iconPath: 'logo/nbviewer.org-16x16.png',
-      enableCondition: {
-        requiresFilePath: true,
-        fileExtensions: ['ipynb'],
-      },
-    };
-
-    it('should enable nbviewer on .ipynb file page', () => {
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'notebook.ipynb',
-        extension: 'ipynb',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/notebook.ipynb',
-      };
-
-      const result = computeToolState(nbviewerTool, fileContext);
-
-      expect(result.enabled).toBe(true);
-      expect(result.toolName).toBe('nbviewer');
-      expect(result.url).toBe('https://nbviewer.org/github/owner/repo/blob/main/notebook.ipynb');
-      expect(result.disabledReason).toBeNull();
-    });
-
-    it('should enable nbviewer on nested .ipynb file', () => {
-      const fileContext: FileContext = {
-        owner: 'user',
-        repo: 'data-science',
-        ref: 'main',
-        filePath: 'notebooks/analysis.ipynb',
-        extension: 'ipynb',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/user/data-science/blob/main/notebooks/analysis.ipynb',
-      };
-
-      const result = computeToolState(nbviewerTool, fileContext);
-
-      expect(result.enabled).toBe(true);
-      expect(result.url).toBe(
-        'https://nbviewer.org/github/user/data-science/blob/main/notebooks/analysis.ipynb'
-      );
-    });
-  });
-
-  // T023: 非 .ipynb 文件禁用 nbviewer（≥2 个测试）
-  describe('nbviewer tool on non-.ipynb files', () => {
-    const nbviewerTool: ToolEntry = {
-      name: 'nbviewer',
-      urlTemplate: 'https://nbviewer.org/github/{owner}/{repo}/blob/{ref}/{filepath}',
-      order: 6,
-      iconPath: 'logo/nbviewer.org-16x16.png',
-      enableCondition: {
-        requiresFilePath: true,
-        fileExtensions: ['ipynb'],
-      },
-    };
-
-    it('should disable nbviewer on .md file', () => {
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'README.md',
-        extension: 'md',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/README.md',
-      };
-
-      const result = computeToolState(nbviewerTool, fileContext);
-
-      expect(result.enabled).toBe(false);
-      expect(result.toolName).toBe('nbviewer');
-      expect(result.url).toBeNull();
-      expect(result.disabledReason).toBe('仅适用于 .ipynb 文件');
-    });
-
-    it('should disable nbviewer on .py file', () => {
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'script.py',
-        extension: 'py',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/script.py',
-      };
-
-      const result = computeToolState(nbviewerTool, fileContext);
-
-      expect(result.enabled).toBe(false);
-      expect(result.disabledReason).toBe('仅适用于 .ipynb 文件');
-    });
-
-    it('should disable nbviewer on null context (repository page)', () => {
-      const result = computeToolState(nbviewerTool, null);
-
-      expect(result.enabled).toBe(false);
-      expect(result.disabledReason).toBe('仅适用于文件页面');
-    });
-  });
-
-  // T024: 大小写不敏感扩展名（≥2 个测试）
-  describe('case-insensitive extension matching', () => {
-    const nbviewerTool: ToolEntry = {
-      name: 'nbviewer',
-      urlTemplate: 'https://nbviewer.org/github/{owner}/{repo}/blob/{ref}/{filepath}',
-      order: 6,
-      iconPath: 'logo/nbviewer.org-16x16.png',
-      enableCondition: {
-        requiresFilePath: true,
-        fileExtensions: ['ipynb'],
-      },
-    };
-
-    it('should enable nbviewer on .IPYNB (uppercase)', () => {
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'DEMO.IPYNB',
-        extension: 'ipynb', // parseGitHubFileUrl 已经转为小写
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/DEMO.IPYNB',
-      };
-
-      const result = computeToolState(nbviewerTool, fileContext);
-
-      expect(result.enabled).toBe(true);
-    });
-
-    it('should enable nbviewer on .Ipynb (mixed case)', () => {
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'Demo.Ipynb',
-        extension: 'ipynb', // parseGitHubFileUrl 已经转为小写
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/Demo.Ipynb',
-      };
-
-      const result = computeToolState(nbviewerTool, fileContext);
-
-      expect(result.enabled).toBe(true);
-    });
-  });
-
-  // T025: 批量计算所有工具状态（≥1 个测试）
-  describe('computeAllToolStates', () => {
-    it('should compute states for all tools at once', () => {
-      const tools: ToolEntry[] = [
+  it('resolves custom tools with file/extension conditions and respects disabled status', () => {
+    const prefs: UserPreferencesV2 = {
+      ...cloneDefaultPreferencesV2(),
+      customTools: [
         {
-          name: 'GitHub.dev',
-          urlTemplate: 'https://github.dev/{owner}/{repo}',
-          order: 1,
-          iconPath: 'logo/github.dev-16x16.png',
-          // 无 enableCondition = 总是启用
+          id: 'custom:sg',
+          name: 'Sourcegraph',
+          subtitle: 'Universal code search',
+          urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
+          enabled: true,
         },
         {
-          name: 'githistory',
-          urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}',
-          order: 9,
-          iconPath: 'logo/githistory-16x16.png',
-          enableCondition: {
-            requiresFilePath: true,
-            fileExtensions: [],
-          },
-        },
-        {
-          name: 'nbviewer',
-          urlTemplate: 'https://nbviewer.org/github/{owner}/{repo}/blob/{ref}/{filepath}',
-          order: 6,
-          iconPath: 'logo/nbviewer.org-16x16.png',
-          enableCondition: {
-            requiresFilePath: true,
-            fileExtensions: ['ipynb'],
-          },
-        },
-      ];
-
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'notebook.ipynb',
-        extension: 'ipynb',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/notebook.ipynb',
-      };
-
-      const result = computeAllToolStates(tools, fileContext);
-
-      expect(result.size).toBe(3);
-      expect(result.get('GitHub.dev')?.enabled).toBe(true); // 无条件 = 总是启用
-      expect(result.get('githistory')?.enabled).toBe(true); // 文件页面启用
-      expect(result.get('nbviewer')?.enabled).toBe(true); // .ipynb 文件启用
-    });
-
-    it('should disable file-specific tools on repository page', () => {
-      const tools: ToolEntry[] = [
-        {
-          name: 'GitHub.dev',
-          urlTemplate: 'https://github.dev/{owner}/{repo}',
-          order: 1,
-          iconPath: 'logo/github.dev-16x16.png',
-        },
-        {
-          name: 'githistory',
-          urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}',
-          order: 9,
-          iconPath: 'logo/githistory-16x16.png',
-          enableCondition: {
-            requiresFilePath: true,
-            fileExtensions: [],
-          },
-        },
-      ];
-
-      const result = computeAllToolStates(tools, null);
-
-      expect(result.size).toBe(2);
-      expect(result.get('GitHub.dev')?.enabled).toBe(true); // 无条件 = 总是启用
-      expect(result.get('githistory')?.enabled).toBe(false); // 需要文件路径
-    });
-  });
-
-  // T026: 缓存机制（≥1 个测试）
-  describe('caching mechanism', () => {
-    it('should reuse cached result for same URL', () => {
-      const githistoryTool: ToolEntry = {
-        name: 'githistory',
-        urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}',
-        order: 9,
-        iconPath: 'logo/githistory-16x16.png',
-        enableCondition: {
+          id: 'custom:md-preview',
+          name: 'MD Preview',
+          urlTemplate: 'https://example.com/{owner}/{repo}/{ref}/{filepath}',
+          enabled: true,
           requiresFilePath: true,
-          fileExtensions: [],
+          fileExtensions: ['md'],
         },
-      };
-
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'file.md',
-        extension: 'md',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/file.md',
-      };
-
-      // 第一次调用 - 计算并缓存
-      const result1 = computeToolState(githistoryTool, fileContext);
-      // 第二次调用 - 从缓存读取
-      const result2 = computeToolState(githistoryTool, fileContext);
-
-      // 结果应该相同
-      expect(result1).toEqual(result2);
-      expect(result1.enabled).toBe(true);
-      expect(result2.enabled).toBe(true);
-    });
-
-    it('should compute new result for different URL (no cache hit)', () => {
-      const githistoryTool: ToolEntry = {
-        name: 'githistory',
-        urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}',
-        order: 9,
-        iconPath: 'logo/githistory-16x16.png',
-        enableCondition: {
-          requiresFilePath: true,
-          fileExtensions: [],
+        {
+          id: 'custom:hidden',
+          name: 'Hidden',
+          urlTemplate: 'https://hidden.example.com/{owner}/{repo}',
+          enabled: false,
         },
-      };
+      ],
+    };
 
-      const fileContext1: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'file1.md',
-        extension: 'md',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/file1.md',
-      };
+    const rootResolved = resolveToolsForContext(prefs, repoCtx, null);
+    expect(rootResolved.find((t) => t.id === 'custom:hidden')).toBeUndefined();
+    expect(rootResolved.find((t) => t.id === 'custom:sg')?.available).toBe(true);
+    expect(rootResolved.find((t) => t.id === 'custom:md-preview')?.available).toBe(false);
 
-      const fileContext2: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'file2.md',
-        extension: 'md',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/file2.md',
-      };
-
-      const result1 = computeToolState(githistoryTool, fileContext1);
-      const result2 = computeToolState(githistoryTool, fileContext2);
-
-      // 两个结果应该不同（不同的 URL）
-      expect(result1.url).not.toBe(result2.url);
-      expect(result1.url).toContain('file1.md');
-      expect(result2.url).toContain('file2.md');
-    });
+    const mdResolved = resolveToolsForContext(prefs, repoCtx, mdFileCtx);
+    expect(mdResolved.find((t) => t.id === 'custom:md-preview')?.available).toBe(true);
+    expect(mdResolved.find((t) => t.id === 'custom:md-preview')?.url).toBe(
+      'https://example.com/microsoft/vscode/main/README.md'
+    );
   });
 
-  // 测试无启用条件的工具（总是启用）
-  describe('tools without enable conditions', () => {
-    it('should always enable tools without enableCondition', () => {
-      const githubDevTool: ToolEntry = {
-        name: 'GitHub.dev',
-        urlTemplate: 'https://github.dev/{owner}/{repo}',
-        order: 1,
-        iconPath: 'logo/github.dev-16x16.png',
-        // 无 enableCondition
-      };
+  it('distinguishes pinned vs suggested Quick Launch mode honestly (P2-05)', () => {
+    const resolved = resolveToolsForContext(DEFAULT_PREFERENCES_V2, repoCtx, null);
 
-      const fileContext: FileContext = {
-        owner: 'owner',
-        repo: 'repo',
-        ref: 'main',
-        filePath: 'file.md',
-        extension: 'md',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/owner/repo/blob/main/file.md',
-      };
+    // Explicitly pinned tools -> mode: 'pinned'
+    const pinnedOnly = resolvePopupQuickLaunch(resolved, ['codewiki', 'nbviewer']);
+    expect(pinnedOnly.mode).toBe('pinned');
+    expect(pinnedOnly.items.map((t) => t.id)).toEqual(['codewiki', 'nbviewer']);
 
-      const resultWithFile = computeToolState(githubDevTool, fileContext);
-      const resultWithNull = computeToolState(githubDevTool, null);
+    // Empty pins -> mode: 'suggested' with up to 4 non-conditional tools
+    const suggested = resolvePopupQuickLaunch(resolved, []);
+    expect(suggested.mode).toBe('suggested');
+    expect(suggested.items).toHaveLength(4);
+    expect(suggested.items.every((t) => !t.isConditional)).toBe(true);
 
-      expect(resultWithFile.enabled).toBe(true);
-      expect(resultWithNull.enabled).toBe(true);
-    });
-  });
-
-  // 新增测试：支持 RepositoryContext（修复问题：仓库主页所有工具都被禁用）
-  describe('tools with RepositoryContext (repo homepage)', () => {
-    it('should enable tools without enableCondition on repository homepage', () => {
-      // 模拟没有 enableCondition 的工具（如 GitHub.dev, DeepWiki 等）
-      const githubDevTool: ToolEntry = {
-        name: 'GitHub.dev',
-        urlTemplate: 'https://github.dev/{owner}/{repo}',
-        order: 1,
-        iconPath: 'logo/github.dev-16x16.png',
-        // 没有 enableCondition
-      };
-
-      const repoContext: import('@/lib/types').RepositoryContext = {
-        owner: 'microsoft',
-        repo: 'vscode',
-        currentUrl: 'https://github.com/microsoft/vscode',
-      };
-
-      const result = computeToolState(githubDevTool, repoContext);
-
-      expect(result.enabled).toBe(true);
-      expect(result.toolName).toBe('GitHub.dev');
-      expect(result.url).toBe('https://github.dev/microsoft/vscode');
-      expect(result.disabledReason).toBeNull();
-    });
-
-    it('should disable githistory on repository homepage with RepositoryContext', () => {
-      const githistoryTool: ToolEntry = {
-        name: 'githistory',
-        urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}',
-        order: 9,
-        iconPath: 'logo/githistory-16x16.png',
-        enableCondition: {
-          requiresFilePath: true,
-          fileExtensions: [],
-        },
-      };
-
-      const repoContext: import('@/lib/types').RepositoryContext = {
-        owner: 'microsoft',
-        repo: 'vscode',
-        currentUrl: 'https://github.com/microsoft/vscode',
-      };
-
-      const result = computeToolState(githistoryTool, repoContext);
-
-      expect(result.enabled).toBe(false);
-      expect(result.toolName).toBe('githistory');
-      expect(result.url).toBeNull();
-      expect(result.disabledReason).toBe('仅适用于文件页面');
-    });
-
-    it('should disable nbviewer on repository homepage with RepositoryContext', () => {
-      const nbviewerTool: ToolEntry = {
-        name: 'nbviewer',
-        urlTemplate: 'https://nbviewer.org/github/{owner}/{repo}/blob/{ref}/{filepath}',
-        order: 6,
-        iconPath: 'logo/nbviewer.org-16x16.png',
-        enableCondition: {
-          requiresFilePath: true,
-          fileExtensions: ['ipynb'],
-        },
-      };
-
-      const repoContext: import('@/lib/types').RepositoryContext = {
-        owner: 'owner',
-        repo: 'repo',
-        currentUrl: 'https://github.com/owner/repo',
-      };
-
-      const result = computeToolState(nbviewerTool, repoContext);
-
-      expect(result.enabled).toBe(false);
-      expect(result.disabledReason).toBe('仅适用于文件页面');
-    });
-
-    it('should compute all tools correctly on repository homepage', () => {
-      const tools: ToolEntry[] = [
-        {
-          name: 'GitHub.dev',
-          urlTemplate: 'https://github.dev/{owner}/{repo}',
-          order: 1,
-          iconPath: 'logo/github.dev-16x16.png',
-        },
-        {
-          name: 'githistory',
-          urlTemplate: 'https://github.githistory.xyz/{owner}/{repo}/blob/{ref}/{filepath}',
-          order: 9,
-          iconPath: 'logo/githistory-16x16.png',
-          enableCondition: {
-            requiresFilePath: true,
-            fileExtensions: [],
-          },
-        },
-        {
-          name: 'nbviewer',
-          urlTemplate: 'https://nbviewer.org/github/{owner}/{repo}/blob/{ref}/{filepath}',
-          order: 6,
-          iconPath: 'logo/nbviewer.org-16x16.png',
-          enableCondition: {
-            requiresFilePath: true,
-            fileExtensions: ['ipynb'],
-          },
-        },
-      ];
-
-      const repoContext: import('@/lib/types').RepositoryContext = {
-        owner: 'owner',
-        repo: 'repo',
-        currentUrl: 'https://github.com/owner/repo',
-      };
-
-      const results = computeAllToolStates(tools, repoContext);
-
-      // GitHub.dev 应该启用 (没有 enableCondition)
-      expect(results.get('GitHub.dev')?.enabled).toBe(true);
-      expect(results.get('GitHub.dev')?.url).toBe('https://github.dev/owner/repo');
-
-      // githistory 和 nbviewer 应该禁用 (需要文件路径)
-      expect(results.get('githistory')?.enabled).toBe(false);
-      expect(results.get('nbviewer')?.enabled).toBe(false);
-    });
-
-    it('should handle mixed context types correctly', () => {
-      const tool: ToolEntry = {
-        name: 'DeepWiki',
-        urlTemplate: 'https://deepwiki.com/{owner}/{repo}',
-        order: 2,
-        iconPath: 'logo/deepwiki-16x16.png',
-      };
-
-      const repoContext: import('@/lib/types').RepositoryContext = {
-        owner: 'facebook',
-        repo: 'react',
-        currentUrl: 'https://github.com/facebook/react',
-      };
-
-      const fileContext: FileContext = {
-        owner: 'facebook',
-        repo: 'react',
-        ref: 'main',
-        filePath: 'README.md',
-        extension: 'md',
-        query: null,
-        hash: null,
-        currentUrl: 'https://github.com/facebook/react/blob/main/README.md',
-      };
-
-      const resultRepo = computeToolState(tool, repoContext);
-      const resultFile = computeToolState(tool, fileContext);
-
-      // 两种上下文都应该启用（没有 enableCondition）
-      expect(resultRepo.enabled).toBe(true);
-      expect(resultRepo.url).toBe('https://deepwiki.com/facebook/react');
-      expect(resultFile.enabled).toBe(true);
-      expect(resultFile.url).toBe('https://deepwiki.com/facebook/react');
-    });
+    // Only conditional tools enabled and no pins -> mode: 'suggested' surfaces conditional tools
+    const onlyConditional = resolved.filter((t) => t.isConditional);
+    const condSuggested = resolvePopupQuickLaunch(onlyConditional, []);
+    expect(condSuggested.mode).toBe('suggested');
+    expect(condSuggested.items).toHaveLength(2);
   });
 });

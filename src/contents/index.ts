@@ -21,7 +21,7 @@ import type {
   ResolvedTheme,
   UserPreferencesV2,
 } from '@/lib/types';
-import { LauncherPopover } from '@/ui/LauncherPopover';
+import { LauncherPopover, type PopoverCloseReason } from '@/ui/LauncherPopover';
 import { RepoTrigger } from '@/ui/RepoTrigger';
 import { log, warn } from '@/utils/logger';
 
@@ -30,6 +30,8 @@ export const config: PlasmoContentScript = {
   run_at: 'document_end',
 };
 
+const LATE_HYDRATION_TIMEOUT_MS = 5000;
+
 let trigger: RepoTrigger | null = null;
 let popover: LauncherPopover | null = null;
 let currentPreferences: UserPreferencesV2 | null = null;
@@ -37,7 +39,11 @@ let currentRepoContext: RepositoryContext | null = null;
 let currentFileContext: FileContext | null = null;
 let currentContextKey = '';
 let currentTheme: ResolvedTheme = 'dark';
+
+let repoLifecycleBound = false;
 let stopThemeObserver: (() => void) | null = null;
+let lateHydrationObserver: MutationObserver | null = null;
+let lateHydrationTimer: ReturnType<typeof setTimeout> | null = null;
 let urlPollTimer: ReturnType<typeof setInterval> | null = null;
 
 function buildContextKey(repo: RepositoryContext | null, file: FileContext | null): string {
@@ -48,21 +54,65 @@ function buildContextKey(repo: RepositoryContext | null, file: FileContext | nul
   return `${repo.owner}/${repo.repo}||`;
 }
 
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+function isEditableNode(node: unknown): boolean {
+  if (!(node instanceof HTMLElement)) return false;
+  const tag = node.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || node.isContentEditable;
+}
+
+/**
+ * Traverses open ShadowRoots to find the deepest activeElement (prevents Alt+G
+ * from closing Quick-Add when focus is inside a Shadow DOM input).
+ */
+export function getDeepActiveElement(doc: Document = document): Element | null {
+  let active: Element | null = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+/**
+ * Checks whether a KeyboardEvent originated inside or is focused on any editable field,
+ * including inputs inside Shadow DOM roots.
+ */
+export function isEditableKeyboardEvent(e: KeyboardEvent): boolean {
+  if (typeof e.composedPath === 'function') {
+    for (const node of e.composedPath()) {
+      if (isEditableNode(node)) {
+        return true;
+      }
+    }
+  }
+  return isEditableNode(e.target) || isEditableNode(getDeepActiveElement());
 }
 
 function requestOpenOptionsPage(): void {
   try {
     chrome.runtime.sendMessage({ type: 'GS_OPEN_OPTIONS' }, () => {
-      // Consume runtime.lastError silently if background worker is reloading
       void chrome.runtime.lastError;
     });
   } catch (err) {
     warn('Failed to request opening options page:', err);
   }
+}
+
+function resolveCurrentPageContexts(): {
+  repoContext: RepositoryContext | null;
+  fileContext: FileContext | null;
+  branchOrRef: string | null;
+} {
+  const domBranch = extractBranchNameFromDom();
+  const fileContext = parseGitHubFileUrl(window.location.href, domBranch);
+  const repoContext = fileContext
+    ? { owner: fileContext.owner, repo: fileContext.repo, currentUrl: fileContext.currentUrl }
+    : parseGitHubUrl(window.location.href);
+
+  return {
+    repoContext,
+    fileContext,
+    branchOrRef: fileContext?.ref ?? domBranch,
+  };
 }
 
 function buildPopoverData() {
@@ -80,12 +130,14 @@ function buildPopoverData() {
   };
 }
 
-function closePopover(restoreFocus = false): void {
+function closePopover(reason: PopoverCloseReason): void {
   if (!popover || !trigger) return;
   if (popover.isOpen()) {
     popover.hide();
     trigger.setExpanded(false);
-    if (restoreFocus) {
+    // Restore focus to trigger on keyboard dismiss (Esc / Alt+G),
+    // but preserve user's newly clicked target on outside clicks
+    if (reason === 'keyboard') {
       trigger.focus();
     }
   }
@@ -104,14 +156,16 @@ async function openPopover(): Promise<void> {
   const data = buildPopoverData();
   if (!data) return;
 
-  popover.show(data, anchorRect, trigger.getActivePlacement(), trigger.getHostElement());
+  popover.show(data, anchorRect, trigger.getActivePlacement(), trigger.getHostElement(), {
+    focusInitial: true,
+  });
   trigger.setExpanded(true);
 }
 
 function togglePopover(): void {
   if (!popover) return;
   if (popover.isOpen()) {
-    closePopover(true);
+    closePopover('keyboard');
   } else {
     void openPopover();
   }
@@ -125,25 +179,123 @@ function refreshOpenPopover(): void {
   }
 }
 
+function cancelLateHydrationWait(): void {
+  if (lateHydrationObserver) {
+    lateHydrationObserver.disconnect();
+    lateHydrationObserver = null;
+  }
+  if (lateHydrationTimer) {
+    clearTimeout(lateHydrationTimer);
+    lateHydrationTimer = null;
+  }
+}
+
+/**
+ * Watches briefly (<= 5s) for positive GitHub repository DOM signals when a valid
+ * repo URL hydrates asynchronously after document_end (without Turbo events).
+ * Marketing pages with zero markers remain cleanly unmounted.
+ */
+function startLateHydrationWait(candidateRepo: RepositoryContext): void {
+  cancelLateHydrationWait();
+
+  if (typeof MutationObserver === 'undefined' || !document.documentElement) {
+    return;
+  }
+
+  const targetHref = window.location.href;
+  lateHydrationObserver = new MutationObserver(() => {
+    if (window.location.href !== targetHref) {
+      cancelLateHydrationWait();
+      return;
+    }
+    if (hasGitHubRepoDomSignals(document, candidateRepo)) {
+      cancelLateHydrationWait();
+      void syncPageContext(false);
+    }
+  });
+
+  lateHydrationObserver.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['content', 'data-testid', 'id', 'class'],
+  });
+
+  lateHydrationTimer = setTimeout(() => {
+    cancelLateHydrationWait();
+  }, LATE_HYDRATION_TIMEOUT_MS);
+}
+
+function bindRepoLifecycle(): void {
+  if (repoLifecycleBound) return;
+  repoLifecycleBound = true;
+
+  window.addEventListener('resize', handleWindowResize);
+  window.addEventListener('keydown', handleGlobalKeyDown);
+
+  stopThemeObserver = observeGitHubTheme(
+    (nextTheme) => {
+      currentTheme = nextTheme;
+      trigger?.setTheme(nextTheme);
+      refreshOpenPopover();
+    },
+    () => currentPreferences?.themeMode ?? 'match-github'
+  );
+}
+
+function unbindRepoLifecycle(): void {
+  if (!repoLifecycleBound) return;
+  repoLifecycleBound = false;
+
+  window.removeEventListener('resize', handleWindowResize);
+  window.removeEventListener('keydown', handleGlobalKeyDown);
+
+  stopThemeObserver?.();
+  stopThemeObserver = null;
+}
+
+function cleanupRepoUi(): void {
+  cancelLateHydrationWait();
+  unbindRepoLifecycle();
+
+  if (popover) {
+    popover.hide();
+    popover = null;
+  }
+  if (trigger) {
+    trigger.unmount();
+    trigger = null;
+  }
+}
+
 async function syncPageContext(forceRemount = false): Promise<void> {
-  const fileContext = parseGitHubFileUrl();
-  const repoContext = fileContext
-    ? { owner: fileContext.owner, repo: fileContext.repo, currentUrl: fileContext.currentUrl }
-    : parseGitHubUrl();
+  const { repoContext, fileContext } = resolveCurrentPageContexts();
 
-  // Require both valid repo URL and authoritative GitHub repository DOM marker
-  const hasDomMarker = Boolean(repoContext) && hasGitHubRepoDomSignals();
-
-  if (!repoContext || !hasDomMarker) {
+  if (!repoContext) {
     if (currentContextKey !== '' || trigger) {
-      log('Non-repository page detected, cleaning up launcher');
-      cleanupUi();
+      log('Non-repository route detected, cleaning up launcher and listeners');
+      cleanupRepoUi();
     }
     currentRepoContext = null;
     currentFileContext = null;
     currentContextKey = '';
     return;
   }
+
+  const hasDomMarker = hasGitHubRepoDomSignals(document, repoContext);
+  if (!hasDomMarker) {
+    if (trigger) {
+      cleanupRepoUi();
+    }
+    currentRepoContext = null;
+    currentFileContext = null;
+    currentContextKey = '';
+    // Watch briefly in case the repo header / meta hydrates after document_end
+    startLateHydrationWait(repoContext);
+    return;
+  }
+
+  cancelLateHydrationWait();
 
   const nextKey = buildContextKey(repoContext, fileContext);
   const contextUnchanged =
@@ -152,8 +304,18 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   currentRepoContext = repoContext;
   currentFileContext = fileContext;
 
-  // Avoid needless destroy/rebuild flicker on anchor/hash/pagination changes
   if (contextUnchanged) {
+    // If previously fell back to edge-capsule and native header is now present, upgrade smoothly
+    if (trigger?.canUpgradeToHeader() && currentPreferences) {
+      await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
+      if (popover?.isOpen()) {
+        popover.setTriggerHost(trigger.getHostElement());
+        const rect = trigger.getAnchorRect();
+        if (rect) {
+          popover.reposition(rect, trigger.getActivePlacement());
+        }
+      }
+    }
     refreshOpenPopover();
     return;
   }
@@ -173,14 +335,23 @@ async function syncPageContext(forceRemount = false): Promise<void> {
   currentTheme = resolveGitHubTheme(currentPreferences.themeMode);
 
   if (isSameRepo && trigger?.isMounted()) {
-    // Same repo (e.g., repo root -> .ipynb blob): keep trigger mounted with zero flicker
     trigger.setTheme(currentTheme);
+    if (trigger.canUpgradeToHeader()) {
+      await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
+      if (popover?.isOpen()) {
+        popover.setTriggerHost(trigger.getHostElement());
+        const rect = trigger.getAnchorRect();
+        if (rect) {
+          popover.reposition(rect, trigger.getActivePlacement());
+        }
+      }
+    }
     refreshOpenPopover();
     return;
   }
 
   // Fresh mount for new repository or placement change
-  cleanupUi();
+  cleanupRepoUi();
 
   trigger = new RepoTrigger();
   popover = new LauncherPopover();
@@ -189,8 +360,18 @@ async function syncPageContext(forceRemount = false): Promise<void> {
     togglePopover();
   });
 
+  trigger.onRemount((newHost, nextPlacement) => {
+    popover?.setTriggerHost(newHost);
+    if (popover?.isOpen() && trigger) {
+      const rect = trigger.getAnchorRect();
+      if (rect) {
+        popover.reposition(rect, nextPlacement);
+      }
+    }
+  });
+
   popover.setCallbacks({
-    onClose: () => closePopover(true),
+    onClose: (reason) => closePopover(reason),
     onToggleNewTab: async (openInNewTab) => {
       try {
         currentPreferences = await updatePreferencesV2({ openInNewTab });
@@ -207,6 +388,7 @@ async function syncPageContext(forceRemount = false): Promise<void> {
     },
   });
 
+  bindRepoLifecycle();
   const activePlacement = await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
   log(`Launcher mounted (${activePlacement}) for ${repoContext.owner}/${repoContext.repo}`);
 }
@@ -215,6 +397,7 @@ function handleWindowResize(): void {
   if (!trigger) return;
   void trigger.handleViewportResize().then(() => {
     if (popover?.isOpen() && trigger) {
+      popover.setTriggerHost(trigger.getHostElement());
       const rect = trigger.getAnchorRect();
       if (rect) {
         popover.reposition(rect, trigger.getActivePlacement());
@@ -224,9 +407,8 @@ function handleWindowResize(): void {
 }
 
 function handleGlobalKeyDown(e: KeyboardEvent): void {
-  // Alt+G shortcut toggles launcher popover on repo pages (ignored inside form inputs)
   if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'g') {
-    if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+    if (isEditableKeyboardEvent(e)) {
       return;
     }
     if (currentRepoContext && trigger?.isMounted()) {
@@ -253,7 +435,7 @@ async function handleStorageChange(
   if (trigger?.isMounted()) {
     trigger.setTheme(nextTheme);
     if (prevPlacement && prevPlacement !== preferences.triggerPlacement) {
-      closePopover(false);
+      closePopover('programmatic');
       await trigger.mount(preferences.triggerPlacement, nextTheme);
     }
   }
@@ -278,14 +460,15 @@ function handleRuntimeMessage(
     const { preferences } = await loadPreferencesV2();
     currentPreferences = preferences;
 
-    const fileContext = parseGitHubFileUrl();
-    const parsedRepo = fileContext
-      ? { owner: fileContext.owner, repo: fileContext.repo, currentUrl: fileContext.currentUrl }
-      : parseGitHubUrl();
-    const isRepo = Boolean(parsedRepo) && hasGitHubRepoDomSignals();
+    const {
+      repoContext: parsedRepo,
+      fileContext: parsedFile,
+      branchOrRef,
+    } = resolveCurrentPageContexts();
+    const isRepo = Boolean(parsedRepo) && hasGitHubRepoDomSignals(document, parsedRepo);
 
     const repoContext = isRepo ? parsedRepo : null;
-    const validFileContext = isRepo ? fileContext : null;
+    const validFileContext = isRepo ? parsedFile : null;
     const resolvedTheme = resolveGitHubTheme(preferences.themeMode);
     const toolStates = repoContext
       ? resolveToolsForContext(preferences, repoContext, validFileContext)
@@ -294,7 +477,7 @@ function handleRuntimeMessage(
     sendResponse({
       repoContext,
       fileContext: validFileContext,
-      branchOrRef: validFileContext?.ref ?? (isRepo ? extractBranchNameFromDom() : null),
+      branchOrRef: isRepo ? branchOrRef : null,
       resolvedTheme,
       toolStates,
     });
@@ -303,21 +486,8 @@ function handleRuntimeMessage(
   return true;
 }
 
-function cleanupUi(): void {
-  if (popover) {
-    popover.hide();
-    popover = null;
-  }
-  if (trigger) {
-    trigger.unmount();
-    trigger = null;
-  }
-}
-
 function cleanupAll(): void {
-  cleanupUi();
-  stopThemeObserver?.();
-  stopThemeObserver = null;
+  cleanupRepoUi();
   if (urlPollTimer) {
     clearInterval(urlPollTimer);
     urlPollTimer = null;
@@ -333,17 +503,6 @@ function cleanupAll(): void {
 
     await syncPageContext(true);
 
-    // Live GitHub theme observer
-    stopThemeObserver = observeGitHubTheme(
-      (nextTheme) => {
-        currentTheme = nextTheme;
-        trigger?.setTheme(nextTheme);
-        refreshOpenPopover();
-      },
-      () => currentPreferences?.themeMode ?? 'match-github'
-    );
-
-    // GitHub Turbo SPA + browser history + lightweight URL change check
     const onNavigate = () => {
       void syncPageContext(false);
     };
@@ -359,8 +518,6 @@ function cleanupAll(): void {
       }
     }, 600);
 
-    window.addEventListener('resize', handleWindowResize);
-    window.addEventListener('keydown', handleGlobalKeyDown);
     chrome.storage.onChanged.addListener(handleStorageChange);
     chrome.runtime.onMessage.addListener(handleRuntimeMessage);
     window.addEventListener('beforeunload', cleanupAll);

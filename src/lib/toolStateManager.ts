@@ -1,127 +1,12 @@
-import { type BuiltinToolEntry, TOOL_BY_ID, type ToolEntry } from './config';
+import { type BuiltinToolEntry, TOOL_BY_ID } from './config';
 import type {
   CustomToolEntry,
   FileContext,
   RepositoryContext,
   ResolvedToolItem,
-  ToolState,
   UserPreferencesV2,
 } from './types';
-import { generateSafeToolUrl, generateToolUrl } from './urlGenerator';
-
-/**
- * Tool State Manager
- * - Keeps legacy computeToolState / computeAllToolStates for backwards compatibility
- * - Adds v2 resolveToolsForContext & getPinnedTools for grouped Popover & Toolbar Popup
- */
-
-const stateCache = new Map<string, ToolState>();
-const MAX_CACHE_SIZE = 100;
-
-function getCacheKey(toolName: string, context: FileContext | RepositoryContext | null): string {
-  const url = context?.currentUrl || 'null';
-  return `${toolName}:${url}`;
-}
-
-export function clearCache(): void {
-  stateCache.clear();
-}
-
-export function computeToolState(
-  tool: ToolEntry,
-  context: FileContext | RepositoryContext | null
-): ToolState {
-  const cacheKey = getCacheKey(tool.name, context);
-  const cached = stateCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  const state = computeToolStateInternal(tool, context);
-
-  if (stateCache.size >= MAX_CACHE_SIZE) {
-    const firstKey = stateCache.keys().next().value;
-    if (firstKey) {
-      stateCache.delete(firstKey);
-    }
-  }
-  stateCache.set(cacheKey, state);
-
-  return state;
-}
-
-function computeToolStateInternal(
-  tool: ToolEntry,
-  context: FileContext | RepositoryContext | null
-): ToolState {
-  const toolName = tool.name;
-
-  if (!tool.enableCondition) {
-    const url = context ? generateToolUrl(tool, context) : null;
-    return {
-      toolName,
-      enabled: true,
-      url,
-      disabledReason: null,
-    };
-  }
-
-  const isFileContext = context && 'filePath' in context;
-  if (tool.enableCondition.requiresFilePath && !isFileContext) {
-    return {
-      toolName,
-      enabled: false,
-      url: null,
-      disabledReason: '仅适用于文件页面',
-    };
-  }
-
-  if (tool.enableCondition.fileExtensions && tool.enableCondition.fileExtensions.length > 0) {
-    if (!isFileContext) {
-      return {
-        toolName,
-        enabled: false,
-        url: null,
-        disabledReason: '仅适用于文件页面',
-      };
-    }
-
-    const allowedExtensions = tool.enableCondition.fileExtensions;
-    const fileExtension = (context as FileContext).extension;
-
-    if (!allowedExtensions.includes(fileExtension)) {
-      const extensionList = allowedExtensions.map((ext) => `.${ext}`).join(', ');
-      return {
-        toolName,
-        enabled: false,
-        url: null,
-        disabledReason: `仅适用于 ${extensionList} 文件`,
-      };
-    }
-  }
-
-  const url = context ? generateToolUrl(tool, context) : null;
-  return {
-    toolName,
-    enabled: true,
-    url,
-    disabledReason: null,
-  };
-}
-
-export function computeAllToolStates(
-  tools: readonly ToolEntry[],
-  context: FileContext | RepositoryContext | null
-): Map<string, ToolState> {
-  const result = new Map<string, ToolState>();
-
-  for (const tool of tools) {
-    const state = computeToolState(tool, context);
-    result.set(tool.name, state);
-  }
-
-  return result;
-}
+import { generateSafeToolUrl } from './urlGenerator';
 
 /**
  * Formats an extension list as a concise condition pill label
@@ -365,43 +250,62 @@ export function resolveToolsForContext(
   return resolved;
 }
 
+export interface PopupQuickLaunchResult {
+  /** 'pinned' when showing explicit user pins, 'suggested' when user has 0 active pins */
+  mode: 'pinned' | 'suggested';
+  /** Tools rendered in the Quick Launch 2x2 grid */
+  items: ResolvedToolItem[];
+  /** Set of tool IDs explicitly pinned by the user */
+  explicitPinnedIds: Set<string>;
+}
+
 /**
- * Selects up to 4 pinned tools for the Toolbar Popup 2x2 Quick Launch grid.
- * Falls back to first available non-conditional enabled tools if fewer than 4 are pinned.
+ * Selects Quick Launch tools for Toolbar Popup with honest Pinned vs Suggested semantics (P2-05):
+ * - If the user has 1..4 enabled pinned tools, returns ONLY those explicitly pinned tools under 'pinned'.
+ * - If the user has unpinned everything (0 active pins), returns up to 4 recommended tools under 'suggested'.
  */
-export function getPinnedTools(
+export function resolvePopupQuickLaunch(
   resolvedTools: readonly ResolvedToolItem[],
   pinnedToolIds: readonly string[]
-): ResolvedToolItem[] {
+): PopupQuickLaunchResult {
   const byId = new Map(resolvedTools.map((tool) => [tool.id, tool]));
-  const result: ResolvedToolItem[] = [];
+  const explicitPinned: ResolvedToolItem[] = [];
+  const explicitPinnedIds = new Set<string>();
 
   for (const id of pinnedToolIds) {
     const found = byId.get(id);
-    if (found && result.length < 4) {
-      result.push(found);
+    if (found && explicitPinned.length < 4 && !explicitPinnedIds.has(found.id)) {
+      explicitPinnedIds.add(found.id);
+      explicitPinned.push(found);
     }
   }
 
-  if (result.length < 4) {
-    const selectedIds = new Set(result.map((t) => t.id));
-    for (const tool of resolvedTools) {
-      if (!selectedIds.has(tool.id) && !tool.isConditional && result.length < 4) {
-        selectedIds.add(tool.id);
-        result.push(tool);
-      }
+  if (explicitPinned.length > 0) {
+    return {
+      mode: 'pinned',
+      items: explicitPinned,
+      explicitPinnedIds,
+    };
+  }
+
+  const suggested: ResolvedToolItem[] = [];
+  const selectedIds = new Set<string>();
+  for (const tool of resolvedTools) {
+    if (!selectedIds.has(tool.id) && !tool.isConditional && suggested.length < 4) {
+      selectedIds.add(tool.id);
+      suggested.push(tool);
+    }
+  }
+  for (const tool of resolvedTools) {
+    if (!selectedIds.has(tool.id) && suggested.length < 4) {
+      selectedIds.add(tool.id);
+      suggested.push(tool);
     }
   }
 
-  if (result.length < 4) {
-    const selectedIds = new Set(result.map((t) => t.id));
-    for (const tool of resolvedTools) {
-      if (!selectedIds.has(tool.id) && result.length < 4) {
-        selectedIds.add(tool.id);
-        result.push(tool);
-      }
-    }
-  }
-
-  return result;
+  return {
+    mode: 'suggested',
+    items: suggested,
+    explicitPinnedIds,
+  };
 }

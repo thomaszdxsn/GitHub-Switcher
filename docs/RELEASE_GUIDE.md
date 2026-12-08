@@ -19,9 +19,10 @@ Complete guide for releasing GitHub-Switcher to Chrome Web Store and creating Gi
    - Verify at: https://thomaszdxsn.github.io/GitHub-Switcher/PRIVACY_POLICY.html
 
 3. **Store Assets** (see `assets/store/README.md`)
-   - [ ] 3-5 screenshots (1280×800 PNG)
-   - [ ] Small promo tile (440×280 PNG)
-   - [ ] Large promo tile (920×680 PNG, optional)
+   - [ ] Store icon (`assets/store/store-icon-128.png`, 128×128 RGBA PNG with 96×96 artwork + 16px transparent margin)
+   - [ ] 5 screenshots (`1280×800` 24-bit RGB PNG, no alpha)
+   - [ ] Small promo tile (`440×280` 24-bit RGB PNG, no alpha)
+   - [ ] Marquee promo tile (`1400×560` 24-bit RGB PNG, no alpha)
 
 ---
 
@@ -161,14 +162,11 @@ Key points to include:
 #### 3. Store Assets
 
 Upload from `assets/store/`:
-- **Small promo tile** (440×280): Required
-- **Large promo tile** (920×680): Optional but recommended
-- **Screenshots** (1280×800): 3-5 images
-  1. Sidebar button on GitHub page
-  2. Dropdown menu open
-  3. GitHub.dev in action
-  4. nbviewer in action
-  5. Menu positioning (optional)
+- **Store icon** (`store-icon-128.png`, 128×128 RGBA PNG): Required
+- **Small promo tile** (`small-promo-440x280.png`, 440×280 24-bit RGB PNG): Required
+- **Marquee promo tile** (`marquee-promo-1400x560.png`, 1400×560 24-bit RGB PNG): Optional / Featured
+- **Screenshots** (`screenshot-1`..`5`, 1280×800 24-bit RGB PNG): 5 images
+  *(Note: `large-promo-920x680.png` is maintained as an internal marketing/design asset and is not an active Chrome Web Store upload slot.)*
 
 #### 4. Privacy Practices
 

@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — GitHub Switcher</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #ffffff;
+        --surface: #f6f8fa;
+        --border: #d0d7de;
+        --text: #1f2328;
+        --muted: #57606a;
+        --accent: #0969da;
+        --code-bg: rgba(175, 184, 193, 0.2);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --surface: #161b22;
+          --border: #30363d;
+          --text: #e6edf3;
+          --muted: #9da7b3;
+          --accent: #58a6ff;
+          --code-bg: rgba(110, 118, 129, 0.35);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 32px 20px 64px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+        font-size: 15px;
+        line-height: 1.65;
+      }
+      main {
+        max-width: 800px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 28px;
+        line-height: 1.25;
+        margin: 0 0 8px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--border);
+      }
+      h2 {
+        font-size: 20px;
+        margin: 28px 0 10px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--border);
+      }
+      h3 {
+        font-size: 16px;
+        margin: 20px 0 8px;
+      }
+      p,
+      ul {
+        margin: 0 0 14px;
+      }
+      ul {
+        padding-left: 22px;
+      }
+      li {
+        margin-bottom: 6px;
+      }
+      blockquote {
+        margin: 16px 0;
+        padding: 12px 16px;
+        border-left: 4px solid var(--accent);
+        background: var(--surface);
+        border-radius: 6px;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+        font-size: 13px;
+        background: var(--code-bg);
+        padding: 2px 6px;
+        border-radius: 4px;
+      }
+      a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      .meta {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Privacy Policy for GitHub Switcher</h1>
+      <p class="meta"><strong>Last updated:</strong> December 9, 2026</p>
+
+      <h2>Overview</h2>
+      <p>
+        GitHub Switcher is committed to protecting your privacy. The extension processes GitHub URLs,
+        template validation, theme detection, and link generation directly in your browser. We operate
+        <strong>no backend servers</strong> and do <strong>NOT</strong> collect, sell, track, or
+        transmit personal data, browser cookies, credentials, GitHub tokens, or browsing history to
+        any developer-operated server.
+      </p>
+      <blockquote>
+        <strong>Important Clarification:</strong> GitHub Switcher is a
+        <strong>Developer &amp; AI Tools Launcher</strong> for GitHub repositories. It does
+        <strong>not</strong> access Chrome cookies, read GitHub authentication sessions, or switch
+        GitHub accounts.
+      </blockquote>
+
+      <h2>Data Collection &amp; Processing</h2>
+      <p><strong>We do NOT collect any user data.</strong></p>
+      <ul>
+        <li>
+          All URL parsing (<code>{owner}</code>, <code>{repo}</code>, <code>{ref}</code>,
+          <code>{filepath}</code>), custom template validation, and theme matching run client-side
+          inside your browser.
+        </li>
+        <li>
+          When you explicitly navigate to a destination tool (by clicking a launcher item, clicking
+          <strong>Save &amp; Launch</strong> in the Quick-Add drawer, or clicking
+          <strong>Test Link</strong> in Options), your browser opens that destination URL
+          directly—passing only the repository/file path components embedded in the URL template to
+          the third-party or user-configured service you chose to open.
+        </li>
+      </ul>
+
+      <h2>Permissions Explained</h2>
+
+      <h3><code>https://github.com/*/*</code> (Content Script Host Match)</h3>
+      <p>
+        <strong>Why we need it:</strong> To detect GitHub repository and file pages, match GitHub's
+        Light/Dark theme, inject the native <code>Switch ▾</code> launcher button, and answer context
+        queries from the extension's toolbar popup.
+      </p>
+      <p><strong>What we access in the page:</strong></p>
+      <ul>
+        <li>
+          The current GitHub page URL to extract <code>{owner}</code>, <code>{repo}</code>,
+          <code>{ref}</code>, and <code>{filepath}</code> (and optional file query/hash parameters for
+          file-aware tools)
+        </li>
+        <li>
+          GitHub's <code>&lt;html data-color-mode&gt;</code> attribute to match your active Light/Dark
+          theme
+        </li>
+        <li>
+          Repository header and metadata DOM landmarks
+          (<code>meta[name="octolytics-dimension-repository_nwo"]</code>,
+          <code>script[data-target="react-app.embeddedData"]</code> for active branch name
+          disambiguation, <code>ul[data-testid="repo-header-actions"]</code>,
+          <code>ul.pagehead-actions</code>,
+          <code>button[data-testid="more-file-actions-button-nav-menu-wide"]</code>,
+          <code>#repository-container-header</code>) to verify genuine repository pages and place the
+          launcher cleanly without obstructing code
+        </li>
+        <li>
+          <strong>
+            No repository source code, credentials, cookies, or browsing history are collected,
+            stored, or transmitted to us
+          </strong>
+        </li>
+      </ul>
+
+      <h3><code>storage</code> (Storage Permission)</h3>
+      <p>
+        <strong>Why we need it:</strong> To persist your extension settings via
+        <code>chrome.storage.sync</code>.
+      </p>
+      <p><strong>What we store:</strong></p>
+      <ul>
+        <li>Opening behavior (<code>New Tab</code> vs. <code>Current Tab</code>)</li>
+        <li>Trigger placement preference (<code>Repo Header Pill</code> vs. <code>Edge Capsule</code>)</li>
+        <li>Appearance theme preference (<code>Match GitHub</code>, <code>Light</code>, or <code>Dark</code>)</li>
+        <li>Built-in tool ordering, visibility toggles, and pinned quick-launch items</li>
+        <li>User-defined custom <code>https://</code> / <code>http://</code> URL templates</li>
+      </ul>
+      <p><strong>Chrome Sync behavior:</strong></p>
+      <ul>
+        <li>Preferences are saved using <code>chrome.storage.sync</code>.</li>
+        <li>
+          When you are signed into Chrome with Chrome Sync enabled, Chrome synchronizes these
+          preferences across your own signed-in Chrome instances using Google's Chrome Sync
+          infrastructure.
+        </li>
+        <li>
+          When Chrome Sync is disabled, preferences remain stored locally on your device. We operate
+          no servers and never have access to your synced preferences.
+        </li>
+      </ul>
+
+      <h2>Custom URL Templates</h2>
+      <p>
+        Users can define custom URL templates (such as Sourcegraph, Gitpod, OpenGrok, or internal
+        documentation portals) using <code>{owner}</code>, <code>{repo}</code>, <code>{ref}</code>,
+        and <code>{filepath}</code> placeholders.
+      </p>
+      <ul>
+        <li>
+          Custom templates are stored in <code>chrome.storage.sync</code> and validated strictly to
+          allow only <code>https://</code> and <code>http://</code> protocols (rejecting
+          <code>javascript:</code>, <code>data:</code>, <code>vbscript:</code>, <code>file:</code>,
+          credentials, and control characters).
+        </li>
+        <li>
+          Target URLs are never fetched or opened in the background; navigation occurs only when you
+          explicitly click a launcher item, click <strong>Save &amp; Launch</strong> in Quick-Add, or
+          click <strong>Test Link</strong> in Options.
+        </li>
+      </ul>
+
+      <h2>Third-Party Services</h2>
+      <p>
+        When you click a built-in tool link, your browser navigates directly to that third-party
+        developer service with the repository/file URL parameters you selected. Each service is
+        governed by its own privacy policy:
+      </p>
+      <ul>
+        <li>
+          <strong>GitHub.dev:</strong>
+          <a href="https://privacy.microsoft.com/en-us/privacystatement" rel="noopener noreferrer"
+            >Microsoft Privacy Statement</a
+          >
+        </li>
+        <li>
+          <strong>DeepWiki:</strong>
+          <a href="https://deepwiki.com/privacy" rel="noopener noreferrer">DeepWiki Privacy Policy</a>
+        </li>
+        <li>
+          <strong>CodeWiki:</strong>
+          <a href="https://policies.google.com/privacy" rel="noopener noreferrer"
+            >Google Privacy Policy</a
+          >
+        </li>
+        <li>
+          <strong>CodeSandbox:</strong>
+          <a href="https://codesandbox.io/legal/privacy" rel="noopener noreferrer"
+            >CodeSandbox Privacy Policy</a
+          >
+        </li>
+        <li>
+          <strong>StackBlitz:</strong>
+          <a href="https://stackblitz.com/privacy-policy" rel="noopener noreferrer"
+            >StackBlitz Privacy Policy</a
+          >
+        </li>
+        <li>
+          <strong>nbviewer:</strong>
+          <a href="https://github.com/jupyter/nbviewer" rel="noopener noreferrer"
+            >Jupyter nbviewer Repository</a
+          >
+        </li>
+        <li>
+          <strong>gitdiagram:</strong>
+          <a href="https://gitdiagram.com/privacy" rel="noopener noreferrer"
+            >gitdiagram Privacy Policy</a
+          >
+        </li>
+        <li>
+          <strong>gitingest:</strong>
+          <a href="https://gitingest.com/privacy" rel="noopener noreferrer"
+            >gitingest Privacy Policy</a
+          >
+        </li>
+        <li>
+          <strong>githistory:</strong>
+          <a href="https://github.githistory.xyz/privacy" rel="noopener noreferrer"
+            >githistory Privacy Policy</a
+          >
+        </li>
+      </ul>
+      <p>
+        We do not control these third-party services. Please review their privacy policies before
+        using them, especially when working with private repository names or URLs.
+      </p>
+
+      <h2>Open Source &amp; Contact</h2>
+      <p>GitHub Switcher is open source under the MIT License:</p>
+      <ul>
+        <li>
+          <strong>Source Code:</strong>
+          <a href="https://github.com/thomaszdxsn/GitHub-Switcher" rel="noopener noreferrer"
+            >https://github.com/thomaszdxsn/GitHub-Switcher</a
+          >
+        </li>
+        <li>
+          <strong>Issue Tracker:</strong>
+          <a href="https://github.com/thomaszdxsn/GitHub-Switcher/issues" rel="noopener noreferrer"
+            >https://github.com/thomaszdxsn/GitHub-Switcher/issues</a
+          >
+        </li>
+        <li><strong>Contact:</strong> thomaszdxsn@gmail.com</li>
+      </ul>
+    </main>
+  </body>
+</html>

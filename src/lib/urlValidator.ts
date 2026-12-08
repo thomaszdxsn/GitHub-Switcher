@@ -1,6 +1,7 @@
 /**
  * Custom URL template security validator and live preview resolver.
- * Strictly enforces http:// or https:// protocols and whitelisted placeholders.
+ * Strictly enforces http:// or https:// protocols, rejects control characters
+ * and URL credentials, and validates whitelisted placeholders.
  */
 
 import type { FileContext } from './types';
@@ -12,6 +13,12 @@ export const ALLOWED_PLACEHOLDERS = ['owner', 'repo', 'ref', 'filepath'] as cons
 export type AllowedPlaceholder = (typeof ALLOWED_PLACEHOLDERS)[number];
 
 const ALLOWED_PLACEHOLDER_SET = new Set<string>(ALLOWED_PLACEHOLDERS);
+
+/**
+ * Regex matching ASCII C0 control characters (0x00-0x1F) and DEL (0x7F)
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Explicit control-character security guard
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
 
 /**
  * Sample context used for live URL preview in Options and Quick-Add
@@ -41,20 +48,27 @@ export interface TemplateValidationResult {
 
 /**
  * Checks whether a resolved URL string uses an allowed safe protocol (http: or https:)
+ * with no control characters, no embedded credentials, and a valid hostname.
  */
 export function isSafeHttpUrl(url: string): boolean {
   const trimmed = url.trim();
+  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
+    return false;
+  }
   if (!/^https?:\/\//i.test(trimmed)) {
     return false;
   }
 
   try {
     const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
     return (
-      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
-      Boolean(parsed.hostname) &&
-      !parsed.hostname.includes('{') &&
-      !parsed.hostname.includes('}')
+      Boolean(parsed.hostname) && !parsed.hostname.includes('{') && !parsed.hostname.includes('}')
     );
   } catch {
     return false;
@@ -103,7 +117,19 @@ export function validateCustomUrlTemplate(
     };
   }
 
-  // Explicitly reject protocol-relative URLs and non-http(s) schemes (XSS / SSRF / local file guard)
+  // Reject raw control characters (tabs, newlines, NUL, DEL) that browsers silently strip
+  if (CONTROL_CHARS_RE.test(template)) {
+    return {
+      valid: false,
+      error: 'URL template must not contain control characters (tabs or line breaks).',
+      warning: null,
+      previewUrl: null,
+      usesFilePlaceholders: false,
+      placeholders: [],
+    };
+  }
+
+  // Explicitly reject protocol-relative URLs and non-http(s) schemes
   if (template.startsWith('//')) {
     return {
       valid: false,
@@ -193,8 +219,8 @@ export function validateCustomUrlTemplate(
     index += 1;
   }
 
-  // Resolve sample URL to verify structural URL validity
-  const previewUrl = template
+  // Resolve sample URL and normalize via WHATWG URL so preview matches navigation 1:1
+  const resolved = template
     .split('{owner}')
     .join(encodeURIComponent(PREVIEW_FILE_CONTEXT.owner))
     .split('{repo}')
@@ -204,7 +230,32 @@ export function validateCustomUrlTemplate(
     .split('{filepath}')
     .join(PREVIEW_FILE_CONTEXT.filePath);
 
-  if (!isSafeHttpUrl(previewUrl)) {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(resolved);
+  } catch {
+    return {
+      valid: false,
+      error: 'URL template does not resolve to a valid https:// or http:// URL.',
+      warning: null,
+      previewUrl: null,
+      usesFilePlaceholders: false,
+      placeholders: foundPlaceholders,
+    };
+  }
+
+  if (parsedUrl.username || parsedUrl.password) {
+    return {
+      valid: false,
+      error: 'URL credentials (user:pass@) are not allowed in custom URL templates.',
+      warning: null,
+      previewUrl: null,
+      usesFilePlaceholders: false,
+      placeholders: foundPlaceholders,
+    };
+  }
+
+  if (!isSafeHttpUrl(parsedUrl.href)) {
     return {
       valid: false,
       error: 'URL template does not resolve to a valid https:// or http:// URL.',
@@ -230,7 +281,7 @@ export function validateCustomUrlTemplate(
     valid: true,
     error: null,
     warning,
-    previewUrl,
+    previewUrl: parsedUrl.href,
     usesFilePlaceholders,
     placeholders: foundPlaceholders,
   };

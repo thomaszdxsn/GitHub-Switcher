@@ -22,6 +22,7 @@ async function initOptions(): Promise<void> {
   const openCustomForm = window.location.hash === '#add-custom';
   controller = new OptionsController(root);
   await controller.mount({ openCustomForm });
+  window.addEventListener('beforeunload', () => controller?.unmount(), { once: true });
   logger.log('[Options] v2 settings initialized');
 }
 

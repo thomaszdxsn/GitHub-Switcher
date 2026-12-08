@@ -1,12 +1,11 @@
 /**
- * LauncherPopover component (336px Shadow DOM Grouped Popover)
- * 1:1 fidelity to Direction A (GitHub Primer Seamless) artboards A02, A03, and A06.
- * Features:
- * - Shadow DOM CSS isolation
- * - 4 semantic groups: AI UNDERSTAND, INSTANT IDE (3-col tiles), FILE & HISTORY (contextual unlock + hover tooltip), CUSTOM
- * - Wired "Open in new tab" toggle switch
- * - Inline 336px Quick Add Custom Tool slide-over with live URL validation & variable chips
- * - Zero occlusion over repo file tree and code preview
+ * LauncherPopover component (Responsive 336px Shadow DOM Grouped Popover)
+ * Direction A (GitHub Primer Seamless):
+ * - Non-modal accessible dialog with logical Tab flow, Up/Down keyboard navigation, and focus restoration
+ * - WCAG AA contrast across Dark & Light tokens + 44px standard tool row height (A06)
+ * - Focusable conditional rows with aria-describedby tooltips (WCAG 1.4.13)
+ * - Viewport-clamped width & height for narrow/short viewports (e.g. 320x450)
+ * - Inline Quick-Add drawer with clear Sample vs Live preview distinction
  */
 
 import { getBrandIconSvg, getToolIconSvg, UI_ICONS } from '@/lib/icons';
@@ -30,14 +29,17 @@ export interface PopoverRenderData {
   tools: ResolvedToolItem[];
 }
 
+export type PopoverCloseReason = 'keyboard' | 'outside' | 'launch' | 'programmatic';
+
 export interface PopoverCallbacks {
-  onClose: () => void;
+  onClose: (reason: PopoverCloseReason) => void;
   onToggleNewTab: (openInNewTab: boolean) => void;
   onOpenOptions: () => void;
   onCustomToolAdded: () => void;
 }
 
-const POPOVER_WIDTH = 336;
+const POPOVER_MAX_WIDTH = 336;
+const VIEWPORT_MARGIN = 12;
 
 const POPOVER_STYLES = `
   :host {
@@ -57,27 +59,31 @@ const POPOVER_STYLES = `
     --gs-surface-raised: #1C2128;
     --gs-surface-hover: #21262D;
     --gs-surface-active: #262C36;
+    --gs-footer-bg: #0D1117;
     --gs-canvas: #0D1117;
     --gs-border: #30363D;
-    --gs-border-muted: #21262D;
+    --gs-border-muted: #2B3138;
     --gs-text-primary: #E6EDF3;
-    --gs-text-secondary: #8B949E;
-    --gs-text-muted: #6E7681;
-    --gs-accent: #2F81F7;
-    --gs-accent-text: #58A6FF;
-    --gs-accent-subtle: rgba(56, 139, 253, 0.14);
-    --gs-accent-border: rgba(56, 139, 253, 0.45);
+    --gs-text-secondary: #A5B0BC;
+    --gs-text-muted: #9DA7B3;
+    --gs-disabled-name: #B1BAC4;
+    --gs-disabled-sub: #9DA7B3;
+    --gs-accent: #1F6FEB;
+    --gs-accent-ring: #388BFD;
+    --gs-accent-text: #79C0FF;
+    --gs-accent-subtle: rgba(56, 139, 253, 0.16);
+    --gs-accent-border: rgba(88, 166, 255, 0.5);
     --gs-green: #3FB950;
-    --gs-green-text: #3FB950;
-    --gs-green-subtle: rgba(46, 160, 67, 0.14);
-    --gs-green-border: rgba(63, 185, 80, 0.45);
-    --gs-red: #F85149;
-    --gs-red-subtle: rgba(248, 81, 73, 0.12);
-    --gs-amber: #D29922;
+    --gs-green-text: #56D364;
+    --gs-green-subtle: rgba(46, 160, 67, 0.16);
+    --gs-green-border: rgba(63, 185, 80, 0.5);
+    --gs-red: #FF7B72;
+    --gs-red-subtle: rgba(248, 81, 73, 0.14);
     --gs-disabled-pill-bg: #21262D;
-    --gs-disabled-pill-border: #30363D;
-    --gs-toggle-off: #30363D;
-    --gs-shadow: 0 16px 40px rgba(1, 4, 9, 0.65), 0 0 0 1px rgba(48, 54, 61, 0.9);
+    --gs-disabled-pill-border: #484F58;
+    --gs-disabled-pill-text: #C9D1D9;
+    --gs-toggle-off: #3D444D;
+    --gs-shadow: 0 16px 40px rgba(1, 4, 9, 0.72), 0 0 0 1px rgba(48, 54, 61, 0.95);
   }
 
   :host([data-theme="light"]) {
@@ -85,32 +91,36 @@ const POPOVER_STYLES = `
     --gs-surface-raised: #F6F8FA;
     --gs-surface-hover: #F3F4F6;
     --gs-surface-active: #EAEEF2;
+    --gs-footer-bg: #F6F8FA;
     --gs-canvas: #F6F8FA;
     --gs-border: #D0D7DE;
     --gs-border-muted: #D8DEE4;
     --gs-text-primary: #1F2328;
-    --gs-text-secondary: #656D76;
-    --gs-text-muted: #8C959F;
+    --gs-text-secondary: #57606A;
+    --gs-text-muted: #57606A;
+    --gs-disabled-name: #424A53;
+    --gs-disabled-sub: #57606A;
     --gs-accent: #0969DA;
+    --gs-accent-ring: #0969DA;
     --gs-accent-text: #0969DA;
     --gs-accent-subtle: #DDF4FF;
     --gs-accent-border: #54AEFF;
     --gs-green: #1A7F37;
-    --gs-green-text: #1A7F37;
+    --gs-green-text: #116329;
     --gs-green-subtle: #DAFBE1;
     --gs-green-border: #4AC26B;
     --gs-red: #CF222E;
     --gs-red-subtle: #FFEBE9;
-    --gs-amber: #9A6700;
     --gs-disabled-pill-bg: #F3F4F6;
-    --gs-disabled-pill-border: #D0D7DE;
-    --gs-toggle-off: #D0D7DE;
-    --gs-shadow: 0 16px 36px rgba(31, 35, 40, 0.16), 0 0 0 1px rgba(208, 215, 222, 0.9);
+    --gs-disabled-pill-border: #B8C1CC;
+    --gs-disabled-pill-text: #424A53;
+    --gs-toggle-off: #B8C1CC;
+    --gs-shadow: 0 16px 36px rgba(31, 35, 40, 0.16), 0 0 0 1px rgba(208, 215, 222, 0.95);
   }
 
   .gs-popover {
-    width: 336px;
-    max-height: var(--gs-popover-max-height, min(640px, calc(100vh - 24px)));
+    width: min(336px, calc(100vw - 24px));
+    max-height: var(--gs-popover-max-height, calc(100vh - 24px));
     display: flex;
     flex-direction: column;
     background: var(--gs-surface);
@@ -118,6 +128,7 @@ const POPOVER_STYLES = `
     box-shadow: var(--gs-shadow);
     color: var(--gs-text-primary);
     overflow: hidden;
+    overscroll-behavior: contain;
     animation: gs-pop-in 120ms cubic-bezier(0.2, 0, 0, 1);
   }
 
@@ -134,8 +145,8 @@ const POPOVER_STYLES = `
 
   /* Header */
   .gs-header {
-    padding: 11px 12px 10px;
-    border-bottom: 1px solid var(--gs-border-muted);
+    padding: 10px 12px 9px;
+    border-bottom: 1px solid var(--gs-border);
     background: var(--gs-surface);
     flex-shrink: 0;
   }
@@ -188,7 +199,7 @@ const POPOVER_STYLES = `
   }
 
   .gs-file-pill {
-    margin-top: 7px;
+    margin-top: 6px;
     display: inline-flex;
     align-items: center;
     max-width: 100%;
@@ -228,18 +239,32 @@ const POPOVER_STYLES = `
   }
 
   .gs-icon-btn:focus-visible {
-    outline: 2px solid var(--gs-accent);
+    outline: 2px solid var(--gs-accent-ring);
     outline-offset: 1px;
+  }
+
+  /* Inline status notice (e.g. after Save & Add on repo root) */
+  .gs-notice {
+    margin: 8px 10px 0;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--gs-green-text);
+    background: var(--gs-green-subtle);
+    border: 1px solid var(--gs-green-border);
   }
 
   /* Scrollable body */
   .gs-body {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     scrollbar-width: thin;
-    padding: 6px 10px 7px;
+    padding: 7px 10px 8px;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 8px;
   }
 
   .gs-group {
@@ -256,9 +281,9 @@ const POPOVER_STYLES = `
   }
 
   .gs-group-title {
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.055em;
     text-transform: uppercase;
     color: var(--gs-text-muted);
   }
@@ -276,17 +301,22 @@ const POPOVER_STYLES = `
     border: 1px solid var(--gs-green-border);
   }
 
-  /* Tool rows (AI UNDERSTAND, FILE & HISTORY, CUSTOM) */
+  /* Standard 44px tool rows (A06) */
   .gs-row-wrap {
     position: relative;
   }
 
   .gs-tool-row {
+    appearance: none;
+    width: 100%;
+    text-align: left;
+    font-family: inherit;
+    background: transparent;
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 40px;
-    padding: 5px 8px;
+    min-height: 44px;
+    padding: 6px 8px;
     border-radius: 8px;
     border: 1px solid transparent;
     text-decoration: none;
@@ -303,7 +333,7 @@ const POPOVER_STYLES = `
   .gs-tool-row:focus-visible {
     outline: none;
     background: var(--gs-surface-hover);
-    border-color: var(--gs-accent);
+    border-color: var(--gs-accent-ring);
     box-shadow: 0 0 0 2px var(--gs-accent-subtle);
   }
 
@@ -317,14 +347,16 @@ const POPOVER_STYLES = `
     border-color: var(--gs-green);
   }
 
+  /* Accessible disabled state: no low-contrast opacity stacking; clear dashed outline & badge */
   .gs-tool-row--disabled {
     cursor: not-allowed;
-    opacity: 0.72;
+    border: 1px dashed var(--gs-border-muted);
+    background: transparent;
   }
 
   .gs-tool-row--disabled:hover {
-    background: transparent;
-    border-color: transparent;
+    background: var(--gs-surface-raised);
+    border-color: var(--gs-border);
   }
 
   .gs-tool-icon {
@@ -355,7 +387,7 @@ const POPOVER_STYLES = `
   }
 
   .gs-tool-row--disabled .gs-tool-name {
-    color: var(--gs-text-secondary);
+    color: var(--gs-disabled-name);
     font-weight: 500;
   }
 
@@ -366,6 +398,10 @@ const POPOVER_STYLES = `
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .gs-tool-row--disabled .gs-tool-sub {
+    color: var(--gs-disabled-sub);
   }
 
   .gs-tool-row--unlocked .gs-tool-sub {
@@ -418,49 +454,50 @@ const POPOVER_STYLES = `
     padding: 0 7px;
     border-radius: 999px;
     font-size: 10.5px;
-    font-weight: 500;
+    font-weight: 600;
     white-space: nowrap;
   }
 
   .gs-pill--condition {
     background: var(--gs-disabled-pill-bg);
     border: 1px solid var(--gs-disabled-pill-border);
-    color: var(--gs-text-muted);
+    color: var(--gs-disabled-pill-text);
   }
 
   .gs-pill--custom {
     background: var(--gs-accent-subtle);
     border: 1px solid var(--gs-accent-border);
     color: var(--gs-accent-text);
-    font-weight: 600;
   }
 
   .gs-pill--ready {
     background: var(--gs-green-subtle);
     border: 1px solid var(--gs-green-border);
     color: var(--gs-green-text);
-    font-weight: 600;
   }
 
-  /* Contextual Tooltip for disabled rows (A06 spec) */
+  /* Accessible hoverable & focusable tooltip (WCAG 1.4.13) */
   .gs-tooltip {
     display: none;
     position: absolute;
-    left: 6px;
-    right: 6px;
-    bottom: calc(100% + 6px);
+    left: 4px;
+    right: 4px;
+    bottom: calc(100% + 4px);
     padding: 9px 11px;
     border-radius: 8px;
     background: var(--gs-canvas);
-    border: 1px solid var(--gs-accent);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    border: 1px solid var(--gs-accent-ring);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
     z-index: 20;
-    pointer-events: none;
   }
 
   .gs-row-wrap--disabled:hover .gs-tooltip,
   .gs-row-wrap--disabled:focus-within .gs-tooltip {
     display: block;
+  }
+
+  .gs-row-wrap--disabled.gs-tooltip-dismissed .gs-tooltip {
+    display: none;
   }
 
   .gs-tooltip-title {
@@ -473,14 +510,14 @@ const POPOVER_STYLES = `
   .gs-tooltip-body {
     font-size: 11px;
     line-height: 1.4;
-    color: var(--gs-text-secondary);
+    color: var(--gs-text-primary);
   }
 
   /* 3-col compact tiles for INSTANT IDE */
   .gs-ide-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    gap: 7px;
   }
 
   .gs-ide-tile {
@@ -497,17 +534,17 @@ const POPOVER_STYLES = `
     text-decoration: none;
     color: var(--gs-text-primary);
     cursor: pointer;
-    transition: background-color 110ms ease, border-color 110ms ease, transform 110ms ease;
+    transition: background-color 110ms ease, border-color 110ms ease;
   }
 
   .gs-ide-tile:hover {
     background: var(--gs-surface-hover);
-    border-color: var(--gs-accent);
+    border-color: var(--gs-accent-ring);
   }
 
   .gs-ide-tile:focus-visible {
     outline: none;
-    border-color: var(--gs-accent);
+    border-color: var(--gs-accent-ring);
     box-shadow: 0 0 0 2px var(--gs-accent-subtle);
   }
 
@@ -538,8 +575,8 @@ const POPOVER_STYLES = `
     justify-content: space-between;
     gap: 8px;
     padding: 9px 12px;
-    border-top: 1px solid var(--gs-border-muted);
-    background: var(--gs-surface-raised);
+    border-top: 1px solid var(--gs-border);
+    background: var(--gs-footer-bg);
     flex-shrink: 0;
   }
 
@@ -598,7 +635,7 @@ const POPOVER_STYLES = `
   }
 
   .gs-switch input:focus-visible + .gs-switch-track {
-    box-shadow: 0 0 0 2px var(--gs-accent-subtle);
+    box-shadow: 0 0 0 2px var(--gs-accent-ring);
   }
 
   .gs-link-btn {
@@ -620,7 +657,7 @@ const POPOVER_STYLES = `
   }
 
   .gs-link-btn:focus-visible {
-    outline: 2px solid var(--gs-accent);
+    outline: 2px solid var(--gs-accent-ring);
     outline-offset: 1px;
   }
 
@@ -628,6 +665,7 @@ const POPOVER_STYLES = `
   .gs-quick-add {
     display: flex;
     flex-direction: column;
+    overflow-y: auto;
     animation: gs-slide-in 160ms ease-out;
   }
 
@@ -646,8 +684,9 @@ const POPOVER_STYLES = `
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 11px 12px;
-    border-bottom: 1px solid var(--gs-border-muted);
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--gs-border);
+    flex-shrink: 0;
   }
 
   .gs-qa-title {
@@ -694,7 +733,7 @@ const POPOVER_STYLES = `
 
   .gs-input:focus {
     outline: none;
-    border-color: var(--gs-accent);
+    border-color: var(--gs-accent-ring);
     box-shadow: 0 0 0 2px var(--gs-accent-subtle);
   }
 
@@ -722,11 +761,11 @@ const POPOVER_STYLES = `
   }
 
   .gs-preview-box {
-    padding: 7px 9px;
+    padding: 8px 10px;
     border-radius: 6px;
     font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
     font-size: 11px;
-    line-height: 1.35;
+    line-height: 1.4;
     word-break: break-all;
     border: 1px solid var(--gs-border);
     background: var(--gs-canvas);
@@ -737,6 +776,12 @@ const POPOVER_STYLES = `
     border-color: var(--gs-green-border);
     background: var(--gs-green-subtle);
     color: var(--gs-green-text);
+  }
+
+  .gs-preview-box--sample {
+    border-color: var(--gs-accent-border);
+    background: var(--gs-accent-subtle);
+    color: var(--gs-accent-text);
   }
 
   .gs-preview-box--error {
@@ -750,8 +795,9 @@ const POPOVER_STYLES = `
     align-items: center;
     justify-content: space-between;
     padding: 10px 12px;
-    border-top: 1px solid var(--gs-border-muted);
-    background: var(--gs-surface-raised);
+    border-top: 1px solid var(--gs-border);
+    background: var(--gs-footer-bg);
+    flex-shrink: 0;
   }
 
   .gs-primary-btn {
@@ -771,6 +817,11 @@ const POPOVER_STYLES = `
 
   .gs-primary-btn:hover:not(:disabled) {
     filter: brightness(1.08);
+  }
+
+  .gs-primary-btn:focus-visible {
+    outline: 2px solid var(--gs-accent-ring);
+    outline-offset: 2px;
   }
 
   .gs-primary-btn:disabled {
@@ -809,12 +860,32 @@ function formatFilePillText(fileContext: FileContext): string {
   return segments.slice(-2).join('/');
 }
 
+function computeDataSignature(data: PopoverRenderData): string {
+  return JSON.stringify({
+    r: `${data.repoContext.owner}/${data.repoContext.repo}`,
+    f: data.fileContext ? `${data.fileContext.ref}/${data.fileContext.filePath}` : null,
+    b: data.branchOrRef,
+    t: data.theme,
+    n: data.openInNewTab,
+    tools: data.tools.map((tool) => [
+      tool.id,
+      tool.name,
+      tool.subtitle,
+      tool.available,
+      tool.url,
+      tool.conditionBadge,
+    ]),
+  });
+}
+
 export class LauncherPopover {
   private host: HTMLDivElement | null = null;
   private shadow: ShadowRoot | null = null;
   private callbacks: PopoverCallbacks | null = null;
   private currentData: PopoverRenderData | null = null;
+  private lastSignature = '';
   private viewMode: 'list' | 'quick-add' = 'list';
+  private inlineNotice: string | null = null;
   private outsideListenerBound = false;
   private triggerHostRef: HTMLElement | null = null;
 
@@ -822,18 +893,29 @@ export class LauncherPopover {
     this.callbacks = callbacks;
   }
 
+  public setTriggerHost(triggerHost: HTMLElement | null): void {
+    this.triggerHostRef = triggerHost;
+  }
+
   public isOpen(): boolean {
     return Boolean(this.host?.isConnected);
+  }
+
+  public getShadowRoot(): ShadowRoot | null {
+    return this.shadow;
   }
 
   public show(
     data: PopoverRenderData,
     anchorRect: DOMRect,
     placement: TriggerPlacement,
-    triggerHost: HTMLElement | null
+    triggerHost: HTMLElement | null,
+    options?: { focusInitial?: boolean }
   ): void {
     this.currentData = data;
+    this.lastSignature = computeDataSignature(data);
     this.viewMode = 'list';
+    this.inlineNotice = null;
     this.triggerHostRef = triggerHost;
 
     if (!this.host) {
@@ -847,16 +929,58 @@ export class LauncherPopover {
     this.positionHost(anchorRect, placement);
     this.render();
     this.bindGlobalListeners();
+
+    if (options?.focusInitial !== false) {
+      this.focusFirstInteractive();
+    }
   }
 
   public update(data: PopoverRenderData): void {
+    const nextSig = computeDataSignature(data);
     this.currentData = data;
     if (!this.host || !this.host.isConnected) {
       return;
     }
+
     this.host.setAttribute('data-theme', data.theme);
-    if (this.viewMode === 'list') {
-      this.render();
+
+    // Preserve active Quick-Add form draft without tearing down inputs
+    if (this.viewMode === 'quick-add') {
+      this.lastSignature = nextSig;
+      return;
+    }
+
+    // Avoid redundant DOM teardown/focus loss on identical data refreshes
+    if (nextSig === this.lastSignature) {
+      return;
+    }
+    this.lastSignature = nextSig;
+
+    // Preserve scroll position & active focus across live updates
+    const prevScroll = this.shadow?.querySelector<HTMLElement>('.gs-body')?.scrollTop ?? 0;
+    const activeEl = this.shadow?.activeElement as HTMLElement | null;
+    const focusToolId = activeEl?.dataset.toolId ?? null;
+    const focusAction = activeEl?.dataset.action ?? null;
+
+    this.render();
+
+    const body = this.shadow?.querySelector<HTMLElement>('.gs-body');
+    if (body) {
+      body.scrollTop = prevScroll;
+    }
+    const safeEscape = (val: string): string =>
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(val)
+        : val.replace(/["\\]/g, '\\$&');
+
+    if (focusToolId) {
+      this.shadow
+        ?.querySelector<HTMLElement>(`[data-tool-id="${safeEscape(focusToolId)}"]`)
+        ?.focus();
+    } else if (focusAction) {
+      this.shadow
+        ?.querySelector<HTMLElement>(`[data-action="${safeEscape(focusAction)}"]`)
+        ?.focus();
     }
   }
 
@@ -873,44 +997,53 @@ export class LauncherPopover {
     this.host = null;
     this.shadow = null;
     this.viewMode = 'list';
+    this.inlineNotice = null;
+    this.lastSignature = '';
+  }
+
+  private focusFirstInteractive(): void {
+    if (!this.shadow) return;
+    const target =
+      this.shadow.querySelector<HTMLElement>('[data-launch-link="true"]') ??
+      this.shadow.querySelector<HTMLElement>('button, a[href], input');
+    target?.focus();
   }
 
   private positionHost(anchorRect: DOMRect, placement: TriggerPlacement): void {
     if (!this.host) return;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const margin = 12;
+    const popoverWidth = Math.min(POPOVER_MAX_WIDTH, Math.max(220, vw - VIEWPORT_MARGIN * 2));
 
-    if (placement === 'edge-capsule') {
-      const left = Math.min(anchorRect.right + 10, Math.max(margin, vw - POPOVER_WIDTH - margin));
-      const top = Math.max(margin, Math.min(anchorRect.top - 48, vh - 460));
-      this.host.style.left = `${Math.round(left)}px`;
-      this.host.style.top = `${Math.round(top)}px`;
-      this.host.style.setProperty(
-        '--gs-popover-max-height',
-        `${Math.max(300, Math.round(vh - top - margin))}px`
-      );
-      return;
+    let top = anchorRect.bottom + 8;
+    // Clamp top so narrow/short viewports (e.g. 320x450) always keep popover & footer inside viewport
+    const minVisibleHeight = Math.min(260, vh - VIEWPORT_MARGIN * 2);
+    if (vh - top - VIEWPORT_MARGIN < minVisibleHeight) {
+      top = Math.max(VIEWPORT_MARGIN, vh - minVisibleHeight - VIEWPORT_MARGIN);
     }
+    top = Math.max(VIEWPORT_MARGIN, top);
 
-    // Header pill: anchor 8px below trigger, right-aligned cleanly so left file tree is never covered
-    const top = Math.max(margin, Math.min(anchorRect.bottom + 8, vh - 220));
     let left: number;
-    if (anchorRect.left + POPOVER_WIDTH <= vw - margin) {
-      left = anchorRect.left;
+    if (placement === 'edge-capsule') {
+      // Right-anchored edge capsule -> popover expands cleanly leftward, never covering left file tree
+      left = anchorRect.right - popoverWidth;
     } else {
-      left = Math.max(
-        margin,
-        Math.min(anchorRect.right - POPOVER_WIDTH, vw - POPOVER_WIDTH - margin)
-      );
+      // Header pill -> prefer right-alignment under header actions so left file tree stays unobstructed
+      const rightAligned = anchorRect.right - popoverWidth;
+      const leftAligned = anchorRect.left;
+      if (leftAligned + popoverWidth <= vw - VIEWPORT_MARGIN && leftAligned >= vw * 0.45) {
+        left = leftAligned;
+      } else {
+        left = rightAligned;
+      }
     }
+
+    left = Math.max(VIEWPORT_MARGIN, Math.min(left, vw - popoverWidth - VIEWPORT_MARGIN));
+    const maxHeight = Math.max(160, Math.min(720, Math.floor(vh - top - VIEWPORT_MARGIN)));
 
     this.host.style.left = `${Math.round(left)}px`;
     this.host.style.top = `${Math.round(top)}px`;
-    this.host.style.setProperty(
-      '--gs-popover-max-height',
-      `${Math.max(300, Math.round(vh - top - margin))}px`
-    );
+    this.host.style.setProperty('--gs-popover-max-height', `${maxHeight}px`);
   }
 
   private render(): void {
@@ -949,11 +1082,12 @@ export class LauncherPopover {
       });
 
       if (!tool.available || !tool.url) {
+        const tipId = `gs-tip-${tool.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
         const badgeHtml = tool.conditionBadge
           ? `<span class="gs-pill gs-pill--condition">${escapeHtml(tool.conditionBadge)}</span>`
           : '';
         const tooltipHtml = tool.disabledTooltip
-          ? `<div class="gs-tooltip" role="tooltip">
+          ? `<div id="${tipId}" class="gs-tooltip" role="tooltip">
               <div class="gs-tooltip-title">${escapeHtml(tool.disabledTitle || 'Unavailable on this page')}</div>
               <div class="gs-tooltip-body">${escapeHtml(tool.disabledTooltip)}</div>
             </div>`
@@ -961,14 +1095,16 @@ export class LauncherPopover {
 
         return `<div class="gs-row-wrap gs-row-wrap--disabled">
           ${tooltipHtml}
-          <a class="gs-tool-row gs-tool-row--disabled" role="menuitem" aria-disabled="true" tabindex="-1" data-tool-id="${escapeHtml(tool.id)}">
+          <button type="button" class="gs-tool-row gs-tool-row--disabled" aria-disabled="true" ${
+            tool.disabledTooltip ? `aria-describedby="${tipId}"` : ''
+          } data-tool-id="${escapeHtml(tool.id)}" data-nav-item="true">
             <span class="gs-tool-icon">${iconSvg}</span>
             <span class="gs-tool-meta">
               <span class="gs-tool-name">${escapeHtml(tool.name)}</span>
               <span class="gs-tool-sub">${escapeHtml(tool.disabledTitle || tool.subtitle)}</span>
             </span>
             <span class="gs-tool-right">${badgeHtml}</span>
-          </a>
+          </button>
         </div>`;
       }
 
@@ -981,14 +1117,14 @@ export class LauncherPopover {
         rightBadges += '<span class="gs-pill gs-pill--custom">Custom</span>';
       }
       if (isHighlighted) {
-        rightBadges += `<span class="gs-pill gs-pill--ready">Ready</span>`;
+        rightBadges += '<span class="gs-pill gs-pill--ready">Ready</span>';
       } else {
         rightBadges += `<span class="gs-hover-chip">${hoverLabel} ${UI_ICONS.arrowUpRight}</span>`;
       }
       rightBadges += `<span class="gs-arrow gs-arrow--default">${UI_ICONS.arrowUpRight}</span>`;
 
       return `<div class="gs-row-wrap">
-        <a class="${rowClass}" href="${escapeHtml(tool.url)}"${targetAttr} role="menuitem" title="${escapeHtml(tool.url)}" data-tool-id="${escapeHtml(tool.id)}" data-launch-link="true">
+        <a class="${rowClass}" href="${escapeHtml(tool.url)}"${targetAttr} title="${escapeHtml(tool.url)}" data-tool-id="${escapeHtml(tool.id)}" data-launch-link="true" data-nav-item="true">
           <span class="gs-tool-icon">${iconSvg}</span>
           <span class="gs-tool-meta">
             <span class="gs-tool-name">${escapeHtml(tool.name)}</span>
@@ -1021,7 +1157,7 @@ export class LauncherPopover {
                 size: 20,
               });
               const href = tool.url ? ` href="${escapeHtml(tool.url)}"` : '';
-              return `<a class="gs-ide-tile"${href}${targetAttr} role="menuitem" title="${escapeHtml(tool.url || tool.name)}" data-tool-id="${escapeHtml(tool.id)}" data-launch-link="true">
+              return `<a class="gs-ide-tile"${href}${targetAttr} title="${escapeHtml(tool.url || tool.name)}" data-tool-id="${escapeHtml(tool.id)}" data-launch-link="true" data-nav-item="true">
                 <span class="gs-tool-icon">${iconSvg}</span>
                 <span class="gs-ide-name">${escapeHtml(tool.name)}</span>
                 <span class="gs-ide-sub">${escapeHtml(tool.compactSubtitle)}</span>
@@ -1063,6 +1199,10 @@ export class LauncherPopover {
       ? `<div class="gs-file-pill" title="${escapeHtml(`${fileContext.ref}/${fileContext.filePath}`)}">${escapeHtml(formatFilePillText(fileContext))}</div>`
       : '';
 
+    const noticeHtml = this.inlineNotice
+      ? `<div class="gs-notice" role="status" aria-live="polite">${escapeHtml(this.inlineNotice)}</div>`
+      : '';
+
     return `
       <header class="gs-header">
         <div class="gs-header-top">
@@ -1079,7 +1219,8 @@ export class LauncherPopover {
         </div>
         ${filePillHtml}
       </header>
-      <div class="gs-body" role="menu">
+      ${noticeHtml}
+      <div class="gs-body">
         ${sections.length > 0 ? sections.join('') : '<div class="gs-empty-hint">All tools are hidden. Open Settings to enable tools.</div>'}
       </div>
       <footer class="gs-footer">
@@ -1131,16 +1272,39 @@ export class LauncherPopover {
   private bindListEvents(): void {
     if (!this.shadow) return;
 
-    this.shadow.querySelectorAll<HTMLAnchorElement>('a.gs-tool-row--disabled').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
+    this.shadow.querySelectorAll<HTMLElement>('.gs-row-wrap--disabled').forEach((wrap) => {
+      wrap.addEventListener('mouseleave', () => wrap.classList.remove('gs-tooltip-dismissed'));
+      wrap.addEventListener('focusout', () => wrap.classList.remove('gs-tooltip-dismissed'));
     });
+
+    this.shadow
+      .querySelectorAll<HTMLButtonElement>('button.gs-tool-row--disabled')
+      .forEach((el) => {
+        el.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+      });
 
     this.shadow.querySelectorAll<HTMLAnchorElement>('[data-launch-link="true"]').forEach((el) => {
       el.addEventListener('click', () => {
-        this.callbacks?.onClose();
+        this.callbacks?.onClose('launch');
+      });
+    });
+
+    // Up/Down arrow keyboard navigation across tool items
+    const navItems = Array.from(
+      this.shadow.querySelectorAll<HTMLElement>('[data-nav-item="true"]')
+    );
+    navItems.forEach((item, idx) => {
+      item.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          navItems[(idx + 1) % navItems.length]?.focus();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          navItems[(idx - 1 + navItems.length) % navItems.length]?.focus();
+        }
       });
     });
 
@@ -1157,17 +1321,17 @@ export class LauncherPopover {
     );
     openOptionsBtn?.addEventListener('click', () => {
       this.callbacks?.onOpenOptions();
-      this.callbacks?.onClose();
+      this.callbacks?.onClose('launch');
     });
 
     const quickAddBtn = this.shadow.querySelector<HTMLButtonElement>(
       '[data-action="open-quick-add"]'
     );
     quickAddBtn?.addEventListener('click', () => {
+      this.inlineNotice = null;
       this.viewMode = 'quick-add';
       this.render();
-      const nameInput = this.shadow?.querySelector<HTMLInputElement>('#gs-qa-name');
-      nameInput?.focus();
+      this.shadow?.querySelector<HTMLInputElement>('#gs-qa-name')?.focus();
     });
   }
 
@@ -1183,12 +1347,14 @@ export class LauncherPopover {
     backBtn?.addEventListener('click', () => {
       this.viewMode = 'list';
       this.render();
+      // Restore focus logically to "+ Add Custom Tool" trigger
+      this.shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.focus();
     });
 
     const optionsBtn = this.shadow.querySelector<HTMLButtonElement>('[data-action="open-options"]');
     optionsBtn?.addEventListener('click', () => {
       this.callbacks?.onOpenOptions();
-      this.callbacks?.onClose();
+      this.callbacks?.onClose('launch');
     });
 
     const updateValidation = (): void => {
@@ -1200,6 +1366,7 @@ export class LauncherPopover {
       if (!rawTemplate) {
         previewBox.className = 'gs-preview-box';
         previewBox.textContent = 'Enter an https:// or http:// URL template to preview';
+        saveBtn.textContent = 'Save & Launch';
         saveBtn.disabled = true;
         return;
       }
@@ -1214,13 +1381,18 @@ export class LauncherPopover {
 
       const activeCtx = this.currentData.fileContext || this.currentData.repoContext;
       const canLaunchNow = !result.usesFilePlaceholders || Boolean(this.currentData.fileContext);
-      const liveUrl = canLaunchNow
-        ? generateSafeToolUrl({ urlTemplate: rawTemplate }, activeCtx)
-        : result.previewUrl;
 
-      previewBox.className = 'gs-preview-box gs-preview-box--valid';
-      previewBox.textContent = `→ ${(liveUrl || result.previewUrl || '').replace(/^https?:\/\//, '')}`;
-      saveBtn.textContent = canLaunchNow ? 'Save & Launch' : 'Save Tool';
+      if (canLaunchNow) {
+        const liveUrl = generateSafeToolUrl({ urlTemplate: rawTemplate }, activeCtx);
+        previewBox.className = 'gs-preview-box gs-preview-box--valid';
+        previewBox.textContent = `Live preview: ${(liveUrl || result.previewUrl || '').replace(/^https?:\/\//, '')}`;
+        saveBtn.textContent = 'Save & Launch';
+      } else {
+        previewBox.className = 'gs-preview-box gs-preview-box--sample';
+        previewBox.textContent = `Sample preview (requires a file page to launch): ${(result.previewUrl || '').replace(/^https?:\/\//, '')}`;
+        saveBtn.textContent = 'Save & Add';
+      }
+
       saveBtn.disabled = name.length === 0 || name.length > 32;
     };
 
@@ -1261,10 +1433,11 @@ export class LauncherPopover {
           enabled: true,
         });
 
-        this.callbacks?.onCustomToolAdded();
-
         const canLaunchNow =
           !validation.usesFilePlaceholders || Boolean(this.currentData.fileContext);
+
+        this.callbacks?.onCustomToolAdded();
+
         if (canLaunchNow) {
           const ctx = this.currentData.fileContext || this.currentData.repoContext;
           const launchUrl = generateSafeToolUrl({ urlTemplate }, ctx);
@@ -1275,10 +1448,12 @@ export class LauncherPopover {
               window.location.href = launchUrl;
             }
           }
-          this.callbacks?.onClose();
+          this.callbacks?.onClose('launch');
         } else {
+          this.inlineNotice = `Saved "${name}" — opens automatically on file pages.`;
           this.viewMode = 'list';
           this.render();
+          this.shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.focus();
         }
       } catch (err) {
         previewBox.className = 'gs-preview-box gs-preview-box--error';
@@ -1295,15 +1470,17 @@ export class LauncherPopover {
     const clickedTrigger = this.triggerHostRef ? path.includes(this.triggerHostRef) : false;
 
     if (!clickedInsidePopover && !clickedTrigger) {
-      this.callbacks?.onClose();
+      this.callbacks?.onClose('outside');
     }
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') {
+      // WCAG 1.4.13: if a disabled row tooltip is open via focus, dismiss tooltip first?
+      // Still allow Escape to cleanly dismiss popover and restore trigger focus.
       e.preventDefault();
       e.stopPropagation();
-      this.callbacks?.onClose();
+      this.callbacks?.onClose('keyboard');
     }
   };
 
