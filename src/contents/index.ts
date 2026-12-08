@@ -1,284 +1,370 @@
 /**
- * Content script entry point
- * Automatically injected on GitHub pages matching manifest patterns
+ * Content script entry point (v2.0.0 — Direction A: GitHub Primer Seamless)
+ * Injected on GitHub repository pages with zero extra permissions.
  */
 
 import type { PlasmoContentScript } from 'plasmo';
-import { COMMIT_HASH, TOOLS } from '@/lib/config';
-import { parseGitHubFileUrl, parseGitHubUrl } from '@/lib/detectGithub';
-import { loadPreferences } from '@/lib/storage';
-import { computeAllToolStates } from '@/lib/toolStateManager';
-import type { MenuState } from '@/lib/types';
-import { SidebarButton } from '@/ui/SidebarButton';
-import { ToolDropdown } from '@/ui/ToolDropdown';
+import { COMMIT_HASH } from '@/lib/config';
+import {
+  extractBranchNameFromDom,
+  hasGitHubRepoDomSignals,
+  parseGitHubFileUrl,
+  parseGitHubUrl,
+} from '@/lib/detectGithub';
+import { loadPreferencesV2, updatePreferencesV2 } from '@/lib/storage';
+import { observeGitHubTheme, resolveGitHubTheme } from '@/lib/theme';
+import { resolveToolsForContext } from '@/lib/toolStateManager';
+import type {
+  FileContext,
+  PageContextResponse,
+  RepositoryContext,
+  ResolvedTheme,
+  UserPreferencesV2,
+} from '@/lib/types';
+import { LauncherPopover } from '@/ui/LauncherPopover';
+import { RepoTrigger } from '@/ui/RepoTrigger';
 import { log, warn } from '@/utils/logger';
-import { calculateMenuPosition } from '@/utils/positioning';
 
-// Plasmo content script configuration
 export const config: PlasmoContentScript = {
   matches: ['https://github.com/*/*'],
   run_at: 'document_end',
 };
 
-// Global state
-let sidebarButton: SidebarButton | null = null;
-let toolDropdown: ToolDropdown | null = null;
-const menuState: MenuState = {
-  isOpen: false,
-  position: 'bottom-right',
-  focusedItemIndex: -1,
-};
+let trigger: RepoTrigger | null = null;
+let popover: LauncherPopover | null = null;
+let currentPreferences: UserPreferencesV2 | null = null;
+let currentRepoContext: RepositoryContext | null = null;
+let currentFileContext: FileContext | null = null;
+let currentContextKey = '';
+let currentTheme: ResolvedTheme = 'dark';
+let stopThemeObserver: (() => void) | null = null;
+let urlPollTimer: ReturnType<typeof setInterval> | null = null;
 
-/**
- * Initializes the sidebar button and dropdown
- */
-async function initialize(): Promise<void> {
-  // Parse current URL - try file URL first
-  const fileContext = parseGitHubFileUrl();
-  let context: import('@/lib/types').FileContext | import('@/lib/types').RepositoryContext | null =
-    fileContext;
+function buildContextKey(repo: RepositoryContext | null, file: FileContext | null): string {
+  if (!repo) return '';
+  if (file) {
+    return `${repo.owner}/${repo.repo}|${file.ref}|${file.filePath}`;
+  }
+  return `${repo.owner}/${repo.repo}||`;
+}
 
-  // If not a file page, check if it's a repo page
-  if (!fileContext) {
-    const repoContext = parseGitHubUrl();
-    if (!repoContext) {
-      log('Not on a repository page, skipping initialization');
-      return;
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function requestOpenOptionsPage(): void {
+  try {
+    chrome.runtime.sendMessage({ type: 'GS_OPEN_OPTIONS' }, () => {
+      // Consume runtime.lastError silently if background worker is reloading
+      void chrome.runtime.lastError;
+    });
+  } catch (err) {
+    warn('Failed to request opening options page:', err);
+  }
+}
+
+function buildPopoverData() {
+  if (!currentRepoContext || !currentPreferences) return null;
+  const tools = resolveToolsForContext(currentPreferences, currentRepoContext, currentFileContext);
+  const branchOrRef = currentFileContext?.ref ?? extractBranchNameFromDom();
+
+  return {
+    repoContext: currentRepoContext,
+    fileContext: currentFileContext,
+    branchOrRef,
+    theme: currentTheme,
+    openInNewTab: currentPreferences.openInNewTab,
+    tools,
+  };
+}
+
+function closePopover(restoreFocus = false): void {
+  if (!popover || !trigger) return;
+  if (popover.isOpen()) {
+    popover.hide();
+    trigger.setExpanded(false);
+    if (restoreFocus) {
+      trigger.focus();
     }
-    log(`Repository detected: ${repoContext.owner}/${repoContext.repo}`);
-    context = repoContext; // Use repo context for non-file pages
+  }
+}
+
+async function openPopover(): Promise<void> {
+  if (!trigger || !popover) return;
+  const anchorRect = trigger.getAnchorRect();
+  if (!anchorRect) return;
+
+  const { preferences } = await loadPreferencesV2();
+  currentPreferences = preferences;
+  currentTheme = resolveGitHubTheme(preferences.themeMode);
+  trigger.setTheme(currentTheme);
+
+  const data = buildPopoverData();
+  if (!data) return;
+
+  popover.show(data, anchorRect, trigger.getActivePlacement(), trigger.getHostElement());
+  trigger.setExpanded(true);
+}
+
+function togglePopover(): void {
+  if (!popover) return;
+  if (popover.isOpen()) {
+    closePopover(true);
   } else {
-    log(
-      `File detected: ${fileContext.owner}/${fileContext.repo}/blob/${fileContext.ref}/${fileContext.filePath}`
-    );
-  }
-
-  // Load user preferences
-  const preferences = await loadPreferences();
-
-  // T038: Compute tool states using toolStateManager
-  // Pass context (FileContext on file pages, RepositoryContext on repo pages)
-  // Filter tools by user preferences BEFORE computing states
-  const enabledTools = TOOLS.filter((tool) => preferences.enabledTools.includes(tool.order));
-  const toolStates = computeAllToolStates(enabledTools, context);
-
-  // Create sidebar button
-  sidebarButton = new SidebarButton();
-  sidebarButton.mount();
-
-  // Create dropdown
-  toolDropdown = new ToolDropdown();
-
-  // Set up button click handler
-  sidebarButton.onToggle(() => {
-    toggleMenu(toolStates);
-  });
-
-  // Set up dropdown close handler
-  toolDropdown.onClose(() => {
-    closeMenu();
-  });
-
-  log('Sidebar initialized successfully');
-}
-
-/**
- * Toggles the dropdown menu open/closed
- */
-function toggleMenu(toolStates: Map<string, import('@/lib/types').ToolState>): void {
-  if (menuState.isOpen) {
-    closeMenu();
-  } else {
-    openMenu(toolStates);
+    void openPopover();
   }
 }
 
-/**
- * Opens the dropdown menu
- */
-async function openMenu(toolStates: Map<string, import('@/lib/types').ToolState>): Promise<void> {
-  if (!sidebarButton || !toolDropdown) return;
-
-  const buttonElement = sidebarButton.getButtonElement();
-  if (!buttonElement) return;
-
-  // Load user preferences for toolOrder
-  const preferences = await loadPreferences();
-  const toolOrder = preferences.toolOrder; // Can be undefined (defaults to [1,2,3,4,5,6,7,8,9])
-
-  // Calculate menu position - start from button's vertical center
-  const buttonRect = buttonElement.getBoundingClientRect();
-  const menuHeight = 300; // Approximate height for 8 items
-  const position = calculateMenuPosition(buttonRect, menuHeight);
-
-  // Adjust vertical position to center align with button
-  const buttonCenterY = buttonRect.top + buttonRect.height / 2;
-  position.top = buttonCenterY - 20; // Start slightly above center for better visual balance
-
-  // Adjust horizontal position - add 2px gap between button and menu (plus arrow width)
-  // Arrow is 8px wide, so total offset = buttonWidth + gap + arrowWidth
-  position.left = buttonRect.right + 2 + 8; // 2px gap + 8px arrow
-
-  // Show dropdown with toolOrder
-  toolDropdown.show(toolStates, position, toolOrder);
-
-  // Update state
-  menuState.isOpen = true;
-  menuState.position = position.position;
-  sidebarButton.setExpanded(true);
-
-  log('Menu opened');
-}
-
-/**
- * Closes the dropdown menu
- */
-function closeMenu(): void {
-  if (!toolDropdown || !sidebarButton) return;
-
-  toolDropdown.hide();
-
-  // Update state
-  menuState.isOpen = false;
-  menuState.focusedItemIndex = -1;
-  sidebarButton.setExpanded(false);
-
-  log('Menu closed');
-}
-
-/**
- * Handles window resize events
- */
-function handleWindowResize(): void {
-  if (!menuState.isOpen || !sidebarButton || !toolDropdown) return;
-
-  const buttonElement = sidebarButton.getButtonElement();
-  if (!buttonElement) return;
-
-  // Recalculate menu position
-  const buttonRect = buttonElement.getBoundingClientRect();
-  const menuHeight = 300; // Approximate height for 8 items
-  const position = calculateMenuPosition(buttonRect, menuHeight);
-
-  // Update dropdown position
-  const menuElement = toolDropdown.getMenuElement();
-  if (menuElement) {
-    menuElement.style.top = `${position.top}px`;
-    menuElement.style.left = `${position.left}px`;
-    menuState.position = position.position;
+function refreshOpenPopover(): void {
+  if (!popover || !popover.isOpen()) return;
+  const data = buildPopoverData();
+  if (data) {
+    popover.update(data);
   }
 }
 
-/**
- * Handles navigation events (popstate, turbo:load)
- * Re-initializes extension if still on a repository page
- */
-async function handleNavigation(): Promise<void> {
-  log('Navigation detected, checking URL...');
-
-  // Try file URL first, fallback to repo URL
+async function syncPageContext(forceRemount = false): Promise<void> {
   const fileContext = parseGitHubFileUrl();
-  const repoContext = fileContext || parseGitHubUrl();
+  const repoContext = fileContext
+    ? { owner: fileContext.owner, repo: fileContext.repo, currentUrl: fileContext.currentUrl }
+    : parseGitHubUrl();
 
-  // If we moved away from a repository page, cleanup
-  if (!repoContext) {
-    log('Navigated away from repository page, cleaning up');
-    cleanup();
+  // Require both valid repo URL and authoritative GitHub repository DOM marker
+  const hasDomMarker = Boolean(repoContext) && hasGitHubRepoDomSignals();
+
+  if (!repoContext || !hasDomMarker) {
+    if (currentContextKey !== '' || trigger) {
+      log('Non-repository page detected, cleaning up launcher');
+      cleanupUi();
+    }
+    currentRepoContext = null;
+    currentFileContext = null;
+    currentContextKey = '';
     return;
   }
 
-  // If we're still on a repository page, re-initialize
-  log('Still on repository page, re-initializing');
-  cleanup();
-  await initialize();
+  const nextKey = buildContextKey(repoContext, fileContext);
+  const contextUnchanged =
+    !forceRemount && nextKey === currentContextKey && Boolean(trigger?.isMounted());
+
+  currentRepoContext = repoContext;
+  currentFileContext = fileContext;
+
+  // Avoid needless destroy/rebuild flicker on anchor/hash/pagination changes
+  if (contextUnchanged) {
+    refreshOpenPopover();
+    return;
+  }
+
+  const isSameRepo =
+    Boolean(trigger?.isMounted()) &&
+    !forceRemount &&
+    currentContextKey.startsWith(`${repoContext.owner}/${repoContext.repo}|`);
+
+  currentContextKey = nextKey;
+
+  if (!currentPreferences) {
+    const { preferences } = await loadPreferencesV2();
+    currentPreferences = preferences;
+  }
+
+  currentTheme = resolveGitHubTheme(currentPreferences.themeMode);
+
+  if (isSameRepo && trigger?.isMounted()) {
+    // Same repo (e.g., repo root -> .ipynb blob): keep trigger mounted with zero flicker
+    trigger.setTheme(currentTheme);
+    refreshOpenPopover();
+    return;
+  }
+
+  // Fresh mount for new repository or placement change
+  cleanupUi();
+
+  trigger = new RepoTrigger();
+  popover = new LauncherPopover();
+
+  trigger.onToggle(() => {
+    togglePopover();
+  });
+
+  popover.setCallbacks({
+    onClose: () => closePopover(true),
+    onToggleNewTab: async (openInNewTab) => {
+      try {
+        currentPreferences = await updatePreferencesV2({ openInNewTab });
+        refreshOpenPopover();
+      } catch (err) {
+        warn('Failed to update openInNewTab:', err);
+      }
+    },
+    onOpenOptions: () => requestOpenOptionsPage(),
+    onCustomToolAdded: async () => {
+      const { preferences } = await loadPreferencesV2();
+      currentPreferences = preferences;
+      refreshOpenPopover();
+    },
+  });
+
+  const activePlacement = await trigger.mount(currentPreferences.triggerPlacement, currentTheme);
+  log(`Launcher mounted (${activePlacement}) for ${repoContext.owner}/${repoContext.repo}`);
 }
 
-/**
- * Handles user preference changes from options page
- */
-async function handleStorageChange(
-  changes: { [key: string]: chrome.storage.StorageChange },
-  areaName: string
-): Promise<void> {
-  // Only handle sync storage changes
-  if (areaName !== 'sync') {
-    return;
-  }
-
-  // Check if enabledTools or toolOrder changed
-  const enabledToolsChanged = changes.enabledTools !== undefined;
-  const toolOrderChanged = changes.toolOrder !== undefined;
-
-  if (!enabledToolsChanged && !toolOrderChanged) {
-    return;
-  }
-
-  log('User preferences changed, updating dropdown menu');
-
-  // If menu is currently open, update it
-  if (toolDropdown && menuState.isOpen) {
-    // Try file URL first, fallback to repo URL
-    const fileContext = parseGitHubFileUrl();
-    const repoContext = fileContext || parseGitHubUrl();
-
-    if (repoContext) {
-      try {
-        // Reload user preferences
-        const preferences = await loadPreferences();
-
-        // Recompute tool states with new preferences
-        const enabledTools = TOOLS.filter((tool) => preferences.enabledTools.includes(tool.order));
-        const toolStates = computeAllToolStates(enabledTools, repoContext);
-
-        // Update dropdown with new tool states and order
-        toolDropdown.updateTools(toolStates, preferences.toolOrder);
-        log('Dropdown menu updated with new tool states');
-      } catch (error) {
-        warn('Failed to update dropdown menu:', error);
+function handleWindowResize(): void {
+  if (!trigger) return;
+  void trigger.handleViewportResize().then(() => {
+    if (popover?.isOpen() && trigger) {
+      const rect = trigger.getAnchorRect();
+      if (rect) {
+        popover.reposition(rect, trigger.getActivePlacement());
       }
     }
+  });
+}
+
+function handleGlobalKeyDown(e: KeyboardEvent): void {
+  // Alt+G shortcut toggles launcher popover on repo pages (ignored inside form inputs)
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'g') {
+    if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+      return;
+    }
+    if (currentRepoContext && trigger?.isMounted()) {
+      e.preventDefault();
+      e.stopPropagation();
+      togglePopover();
+    }
   }
 }
 
-/**
- * Cleans up the extension (removes button and dropdown)
- */
-function cleanup(): void {
-  if (sidebarButton) {
-    sidebarButton.unmount();
-    sidebarButton = null;
-  }
-  if (toolDropdown) {
-    toolDropdown.unmount();
-    toolDropdown = null;
-  }
-  menuState.isOpen = false;
+async function handleStorageChange(
+  _changes: { [key: string]: chrome.storage.StorageChange },
+  areaName: string
+): Promise<void> {
+  if (areaName !== 'sync') return;
 
-  log('Cleaned up');
+  const prevPlacement = currentPreferences?.triggerPlacement;
+  const { preferences } = await loadPreferencesV2();
+  currentPreferences = preferences;
+
+  const nextTheme = resolveGitHubTheme(preferences.themeMode);
+  currentTheme = nextTheme;
+
+  if (trigger?.isMounted()) {
+    trigger.setTheme(nextTheme);
+    if (prevPlacement && prevPlacement !== preferences.triggerPlacement) {
+      closePopover(false);
+      await trigger.mount(preferences.triggerPlacement, nextTheme);
+    }
+  }
+
+  refreshOpenPopover();
 }
 
-/**
- * Main content script execution
- */
+function handleRuntimeMessage(
+  message: unknown,
+  _sender: chrome.runtime.MessageSender,
+  sendResponse: (response: PageContextResponse) => void
+): boolean {
+  if (
+    !message ||
+    typeof message !== 'object' ||
+    (message as { type?: string }).type !== 'GS_GET_CONTEXT'
+  ) {
+    return false;
+  }
+
+  void (async () => {
+    const { preferences } = await loadPreferencesV2();
+    currentPreferences = preferences;
+
+    const fileContext = parseGitHubFileUrl();
+    const parsedRepo = fileContext
+      ? { owner: fileContext.owner, repo: fileContext.repo, currentUrl: fileContext.currentUrl }
+      : parseGitHubUrl();
+    const isRepo = Boolean(parsedRepo) && hasGitHubRepoDomSignals();
+
+    const repoContext = isRepo ? parsedRepo : null;
+    const validFileContext = isRepo ? fileContext : null;
+    const resolvedTheme = resolveGitHubTheme(preferences.themeMode);
+    const toolStates = repoContext
+      ? resolveToolsForContext(preferences, repoContext, validFileContext)
+      : [];
+
+    sendResponse({
+      repoContext,
+      fileContext: validFileContext,
+      branchOrRef: validFileContext?.ref ?? (isRepo ? extractBranchNameFromDom() : null),
+      resolvedTheme,
+      toolStates,
+    });
+  })();
+
+  return true;
+}
+
+function cleanupUi(): void {
+  if (popover) {
+    popover.hide();
+    popover = null;
+  }
+  if (trigger) {
+    trigger.unmount();
+    trigger = null;
+  }
+}
+
+function cleanupAll(): void {
+  cleanupUi();
+  stopThemeObserver?.();
+  stopThemeObserver = null;
+  if (urlPollTimer) {
+    clearInterval(urlPollTimer);
+    urlPollTimer = null;
+  }
+}
+
 (async function main() {
-  log(`GitHub Switcher loaded@${COMMIT_HASH}`);
+  log(`GitHub Switcher v2 loaded@${COMMIT_HASH}`);
 
   try {
-    await initialize();
+    const { preferences } = await loadPreferencesV2();
+    currentPreferences = preferences;
 
-    // Add window resize listener
+    await syncPageContext(true);
+
+    // Live GitHub theme observer
+    stopThemeObserver = observeGitHubTheme(
+      (nextTheme) => {
+        currentTheme = nextTheme;
+        trigger?.setTheme(nextTheme);
+        refreshOpenPopover();
+      },
+      () => currentPreferences?.themeMode ?? 'match-github'
+    );
+
+    // GitHub Turbo SPA + browser history + lightweight URL change check
+    const onNavigate = () => {
+      void syncPageContext(false);
+    };
+    window.addEventListener('popstate', onNavigate);
+    document.addEventListener('turbo:load', onNavigate);
+    document.addEventListener('turbo:render', onNavigate);
+
+    let lastHref = window.location.href;
+    urlPollTimer = setInterval(() => {
+      if (window.location.href !== lastHref) {
+        lastHref = window.location.href;
+        void syncPageContext(false);
+      }
+    }, 600);
+
     window.addEventListener('resize', handleWindowResize);
-
-    // Add navigation listeners for GitHub SPA
-    window.addEventListener('popstate', handleNavigation);
-    document.addEventListener('turbo:load', handleNavigation);
-
-    // Add storage change listener for options page updates
+    window.addEventListener('keydown', handleGlobalKeyDown);
     chrome.storage.onChanged.addListener(handleStorageChange);
-
-    // Add beforeunload listener for cleanup
-    window.addEventListener('beforeunload', cleanup);
+    chrome.runtime.onMessage.addListener(handleRuntimeMessage);
+    window.addEventListener('beforeunload', cleanupAll);
   } catch (error) {
-    warn('Failed to initialize:', error);
+    warn('Failed to initialize GitHub Switcher:', error);
   }
 })();

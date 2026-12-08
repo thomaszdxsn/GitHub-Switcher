@@ -1,0 +1,825 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { extractBranchNameFromDom, hasGitHubRepoDomSignals } from '@/lib/detectGithub';
+import { getBrandIconSvg, getToolIconSvg } from '@/lib/icons';
+import {
+  addCustomTool,
+  deleteCustomTool,
+  reorderCustomTools,
+  resetBuiltinDefaults,
+  saveBuiltinToolOrder,
+  toggleBuiltinToolEnabled,
+  toggleCustomToolEnabled,
+  toggleToolPinned,
+  updateCustomTool,
+  updateGeneralPreferences,
+} from '@/lib/optionsStateManager';
+import { cloneDefaultPreferencesV2, DEFAULT_PREFERENCES_V2 } from '@/lib/storage';
+import {
+  formatConditionBadge,
+  getPinnedTools,
+  resolveToolsForContext,
+} from '@/lib/toolStateManager';
+import type { FileContext, RepositoryContext, UserPreferencesV2 } from '@/lib/types';
+import { OptionsController } from '@/options/optionsView';
+import { mountPopupView } from '@/popup/popupView';
+import { LauncherPopover } from '@/ui/LauncherPopover';
+import { RepoTrigger } from '@/ui/RepoTrigger';
+
+function setupChromeSyncMock(initial?: Partial<UserPreferencesV2>) {
+  let store: Record<string, unknown> = initial
+    ? { ...cloneDefaultPreferencesV2(), ...initial }
+    : {};
+
+  Object.defineProperty(globalThis, 'chrome', {
+    value: {
+      storage: {
+        sync: {
+          get: vi.fn(async () => ({ ...store })),
+          set: vi.fn(async (items: Record<string, unknown>) => {
+            store = { ...store, ...items };
+          }),
+        },
+      },
+      runtime: {
+        getURL: (p: string) => `chrome-extension://test-id/${p}`,
+        openOptionsPage: vi.fn(),
+        lastError: undefined,
+      },
+    },
+    writable: true,
+    configurable: true,
+  });
+
+  return { getStore: () => store };
+}
+
+const makeRect = (top = 60, left = 700, width = 100, height = 32): DOMRect =>
+  ({
+    top,
+    bottom: top + height,
+    left,
+    right: left + width,
+    width,
+    height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  }) as DOMRect;
+
+describe('v2 core engine, DOM signals, icons, and UI components', () => {
+  const repoCtx: RepositoryContext = {
+    owner: 'vercel',
+    repo: 'next.js',
+    currentUrl: 'https://github.com/vercel/next.js',
+  };
+
+  const ipynbCtx: FileContext = {
+    owner: 'vercel',
+    repo: 'next.js',
+    ref: 'canary',
+    filePath: 'examples/ai-chat/notebook.ipynb',
+    extension: 'ipynb',
+    query: null,
+    hash: null,
+    currentUrl: 'https://github.com/vercel/next.js/blob/canary/examples/ai-chat/notebook.ipynb',
+  };
+
+  const mdCtx: FileContext = {
+    owner: 'vercel',
+    repo: 'next.js',
+    ref: 'canary',
+    filePath: 'README.md',
+    extension: 'md',
+    query: null,
+    hash: null,
+    currentUrl: 'https://github.com/vercel/next.js/blob/canary/README.md',
+  };
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+    setupChromeSyncMock();
+    vi.spyOn(window, 'open').mockImplementation(() => null);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('DOM positive repo signals & branch extraction', () => {
+    it('detects repository DOM signals accurately', () => {
+      expect(hasGitHubRepoDomSignals()).toBe(false);
+
+      const meta = document.createElement('meta');
+      meta.name = 'octolytics-dimension-repository_nwo';
+      meta.content = 'vercel/next.js';
+      document.head.appendChild(meta);
+      expect(hasGitHubRepoDomSignals()).toBe(true);
+
+      meta.remove();
+      const header = document.createElement('div');
+      header.id = 'repository-container-header';
+      document.body.appendChild(header);
+      expect(hasGitHubRepoDomSignals()).toBe(true);
+
+      header.remove();
+      const actions = document.createElement('ul');
+      actions.className = 'pagehead-actions';
+      document.body.appendChild(actions);
+      expect(hasGitHubRepoDomSignals()).toBe(true);
+    });
+
+    it('extracts active branch name from DOM when present', () => {
+      expect(extractBranchNameFromDom()).toBeNull();
+      document.body.innerHTML =
+        '<div id="branch-select-menu"><summary><span class="css-truncate-target">canary</span></summary></div>';
+      expect(extractBranchNameFromDom()).toBe('canary');
+    });
+  });
+
+  describe('pure vector icons', () => {
+    it('renders Prism Portal and all 9 built-in + custom + disabled SVG variants', () => {
+      expect(getBrandIconSvg(16, 'brand-cls')).toContain('class="brand-cls"');
+      expect(getToolIconSvg('deepwiki')).toContain('#6366F1');
+      expect(getToolIconSvg('custom')).toContain('#0D9488');
+      expect(getToolIconSvg('unknown-custom-id')).toContain('#0D9488');
+      expect(getToolIconSvg('nbviewer', { disabled: true, theme: 'dark' })).toContain('#30363D');
+      expect(getToolIconSvg('nbviewer', { disabled: true, theme: 'light' })).toContain('#EAEEF2');
+      expect(getToolIconSvg('githistory', { disabled: true, theme: 'dark' })).toContain('#30363D');
+      expect(getToolIconSvg('githistory', { disabled: true, theme: 'light' })).toContain('#EAEEF2');
+      expect(getToolIconSvg('custom:foo', { disabled: true, theme: 'dark' })).toContain('#30363D');
+      expect(getToolIconSvg('custom:foo', { disabled: true, theme: 'light' })).toContain('#EAEEF2');
+    });
+  });
+
+  describe('resolveToolsForContext, formatConditionBadge & getPinnedTools', () => {
+    it('formats condition badges for 1, 2, 3+ extensions and file-only rules', () => {
+      expect(formatConditionBadge(false, [])).toBeNull();
+      expect(formatConditionBadge(true, [])).toBe('File path only');
+      expect(formatConditionBadge(true, ['ipynb'])).toBe('.ipynb only');
+      expect(formatConditionBadge(true, ['md', 'mdx'])).toBe('.md, .mdx');
+      expect(formatConditionBadge(true, ['ts', 'tsx', 'js'])).toBe('.ts +2');
+    });
+
+    it('keeps conditional tools disabled on repo root and unlocks them on matching files', () => {
+      const prefs: UserPreferencesV2 = {
+        ...cloneDefaultPreferencesV2(),
+        customTools: [
+          {
+            id: 'custom:sg',
+            name: 'Sourcegraph',
+            subtitle: 'Universal code search',
+            urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
+            enabled: true,
+          },
+          {
+            id: 'custom:md-only',
+            name: 'Markdown Tool',
+            urlTemplate: 'https://example.com/{owner}/{repo}/{ref}/{filepath}',
+            enabled: true,
+            requiresFilePath: true,
+            fileExtensions: ['md'],
+          },
+          {
+            id: 'custom:disabled',
+            name: 'Hidden Custom',
+            urlTemplate: 'https://hidden.example.com/{owner}/{repo}',
+            enabled: false,
+          },
+        ],
+      };
+
+      const noCtxTools = resolveToolsForContext(prefs, null, null);
+      expect(noCtxTools.every((t) => !t.available)).toBe(true);
+
+      const rootTools = resolveToolsForContext(prefs, repoCtx, null);
+      expect(rootTools.find((t) => t.id === 'custom:disabled')).toBeUndefined();
+      expect(rootTools.find((t) => t.id === 'nbviewer')?.available).toBe(false);
+      expect(rootTools.find((t) => t.id === 'nbviewer')?.conditionBadge).toBe('.ipynb only');
+      expect(rootTools.find((t) => t.id === 'githistory')?.available).toBe(false);
+      expect(rootTools.find((t) => t.id === 'custom:sg')?.available).toBe(true);
+      expect(rootTools.find((t) => t.id === 'custom:md-only')?.available).toBe(false);
+
+      const mdTools = resolveToolsForContext(prefs, repoCtx, mdCtx);
+      expect(mdTools.find((t) => t.id === 'nbviewer')?.available).toBe(false);
+      expect(mdTools.find((t) => t.id === 'nbviewer')?.disabledTooltip).toContain('README.md');
+      expect(mdTools.find((t) => t.id === 'githistory')?.available).toBe(true);
+      expect(mdTools.find((t) => t.id === 'custom:md-only')?.available).toBe(true);
+
+      const ipynbTools = resolveToolsForContext(prefs, repoCtx, ipynbCtx);
+      expect(ipynbTools.find((t) => t.id === 'nbviewer')?.available).toBe(true);
+      expect(ipynbTools.find((t) => t.id === 'nbviewer')?.unlockedSubtitle).toContain(
+        'notebook.ipynb'
+      );
+      expect(ipynbTools.find((t) => t.id === 'githistory')?.available).toBe(true);
+      expect(ipynbTools.find((t) => t.id === 'custom:md-only')?.available).toBe(false);
+    });
+
+    it('fills up to 4 pinned tools including conditional fallback when needed', () => {
+      const resolved = resolveToolsForContext(DEFAULT_PREFERENCES_V2, repoCtx, null);
+      const pinned = getPinnedTools(resolved, ['codewiki']);
+      expect(pinned).toHaveLength(4);
+      expect(pinned[0].id).toBe('codewiki');
+
+      // When only 2 conditional tools remain enabled, getPinnedTools still surfaces them
+      const onlyConditional = resolved.filter((t) => t.isConditional);
+      expect(getPinnedTools(onlyConditional, [])).toHaveLength(2);
+    });
+  });
+
+  describe('optionsStateManager v2 operations', () => {
+    it('manages preferences, built-ins, pinning cap (4), and custom tools CRUD', async () => {
+      const prefs1 = await updateGeneralPreferences({
+        openInNewTab: false,
+        triggerPlacement: 'edge-capsule',
+        themeMode: 'dark',
+      });
+      expect(prefs1.openInNewTab).toBe(false);
+      expect(prefs1.triggerPlacement).toBe('edge-capsule');
+      expect(prefs1.themeMode).toBe('dark');
+
+      // Reorder built-ins and reject invalid orders
+      await expect(saveBuiltinToolOrder(['github-dev'])).rejects.toThrow(/9 unique/);
+      const reversed = [...DEFAULT_PREFERENCES_V2.builtinOrder].reverse();
+      const prefs2 = await saveBuiltinToolOrder(reversed);
+      expect(prefs2.builtinOrder).toEqual(reversed);
+
+      // Pinning limit of 4
+      const limitCheck = await toggleToolPinned('stackblitz');
+      expect(limitCheck.limitReached).toBe(true);
+
+      const unpinned = await toggleToolPinned('gitdiagram');
+      expect(unpinned.pinned).toBe(false);
+      const pinned = await toggleToolPinned('stackblitz');
+      expect(pinned.pinned).toBe(true);
+      expect(pinned.preferences.pinnedToolIds).toContain('stackblitz');
+
+      // Validation errors on addCustomTool
+      await expect(
+        addCustomTool({ name: '', urlTemplate: 'https://example.com/{owner}/{repo}' })
+      ).rejects.toThrow(/required/);
+      await expect(
+        addCustomTool({ name: 'x'.repeat(33), urlTemplate: 'https://example.com/{owner}/{repo}' })
+      ).rejects.toThrow(/32 characters/);
+      await expect(
+        addCustomTool({
+          name: 'Ok',
+          subtitle: 's'.repeat(61),
+          urlTemplate: 'https://example.com/{owner}/{repo}',
+        })
+      ).rejects.toThrow(/60 characters/);
+      await expect(
+        addCustomTool({ name: 'Bad', urlTemplate: 'javascript:alert(1)' })
+      ).rejects.toThrow(/https:\/\/ or http:\/\//);
+
+      const { created } = await addCustomTool({
+        name: 'Sourcegraph',
+        subtitle: 'Code search',
+        urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
+      });
+      expect(created.name).toBe('Sourcegraph');
+
+      const { created: second } = await addCustomTool({
+        name: 'Gitpod',
+        urlTemplate: 'https://gitpod.io/#https://github.com/{owner}/{repo}',
+      });
+
+      await expect(
+        updateCustomTool('missing-id', {
+          name: 'X',
+          urlTemplate: 'https://example.com/{owner}/{repo}',
+        })
+      ).rejects.toThrow(/not found/);
+
+      const updated = await updateCustomTool(created.id, {
+        name: 'Sourcegraph HQ',
+        urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
+      });
+      expect(updated.customTools.find((t) => t.id === created.id)?.name).toBe('Sourcegraph HQ');
+
+      const reordered = await reorderCustomTools([second.id]);
+      expect(reordered.customTools[0].id).toBe(second.id);
+      expect(reordered.customTools[1].id).toBe(created.id);
+
+      const toggled = await toggleCustomToolEnabled(second.id, false);
+      expect(toggled.customTools.find((t) => t.id === second.id)?.enabled).toBe(false);
+
+      const afterReset = await resetBuiltinDefaults();
+      expect(afterReset.builtinOrder).toEqual([...DEFAULT_PREFERENCES_V2.builtinOrder]);
+      expect(afterReset.customTools).toHaveLength(2);
+
+      const afterDelete = await deleteCustomTool(created.id);
+      expect(afterDelete.customTools).toHaveLength(1);
+
+      const afterDisable = await toggleBuiltinToolEnabled('githistory', false);
+      expect(afterDisable.disabledBuiltins).toContain('githistory');
+      const afterReenable = await toggleBuiltinToolEnabled('githistory', true);
+      expect(afterReenable.disabledBuiltins).not.toContain('githistory');
+
+      // Prevents disabling the very last enabled tool
+      setupChromeSyncMock({
+        disabledBuiltins: [
+          'deepwiki',
+          'codewiki',
+          'codesandbox',
+          'stackblitz',
+          'nbviewer',
+          'gitdiagram',
+          'gitingest',
+          'githistory',
+        ],
+        customTools: [],
+      });
+      await expect(toggleBuiltinToolEnabled('github-dev', false)).rejects.toThrow(
+        /At least one tool/
+      );
+
+      // Enforces max 20 custom tools cap
+      setupChromeSyncMock({
+        customTools: Array.from({ length: 20 }, (_, i) => ({
+          id: `custom:cap-${i}`,
+          name: `Tool ${i}`,
+          urlTemplate: `https://example.com/${i}/{owner}/{repo}`,
+          enabled: true,
+        })),
+      });
+      await expect(
+        addCustomTool({ name: '21st', urlTemplate: 'https://example.com/21/{owner}/{repo}' })
+      ).rejects.toThrow(/Maximum of 20/);
+    });
+  });
+
+  describe('RepoTrigger & LauncherPopover Shadow DOM UI', () => {
+    it('mounts native header pill, handles theme/expanded/resize fallback, and clicks', async () => {
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      const ul = document.createElement('ul');
+      ul.className = 'pagehead-actions';
+      ul.innerHTML = '<li><button>Star</button></li>';
+      document.body.appendChild(ul);
+
+      const trigger = new RepoTrigger();
+      const onToggle = vi.fn();
+      trigger.onToggle(onToggle);
+
+      const placed = await trigger.mount('header-pill', 'dark');
+      expect(placed).toBe('header-pill');
+      expect(trigger.getActivePlacement()).toBe('header-pill');
+      expect(trigger.getAnchorRect()).not.toBeNull();
+      expect(trigger.getHostElement()).not.toBeNull();
+
+      trigger.setTheme('light');
+      trigger.setExpanded(true);
+      trigger.focus();
+
+      // Click trigger button inside Shadow DOM
+      const btn = trigger.getHostElement()?.shadowRoot?.querySelector<HTMLButtonElement>('button');
+      btn?.click();
+      expect(onToggle).toHaveBeenCalledTimes(1);
+
+      // Resize below 768px -> auto-fallback to edge capsule
+      Object.defineProperty(window, 'innerWidth', { value: 640, configurable: true });
+      await trigger.handleViewportResize();
+      expect(trigger.getActivePlacement()).toBe('edge-capsule');
+
+      // Resize back above 768px -> restores header-pill
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      await trigger.handleViewportResize();
+      expect(trigger.getActivePlacement()).toBe('header-pill');
+
+      // Explicit edge-capsule preference
+      const edgePlaced = await trigger.mount('edge-capsule', 'dark');
+      expect(edgePlaced).toBe('edge-capsule');
+      trigger.unmount();
+      expect(trigger.isMounted()).toBe(false);
+    });
+
+    it('falls back to edge capsule when pagehead-actions is absent after timeout', async () => {
+      vi.useFakeTimers();
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      const trigger = new RepoTrigger();
+      const mountPromise = trigger.mount('header-pill', 'dark');
+      await vi.advanceTimersByTimeAsync(550);
+      const placed = await mountPromise;
+      expect(placed).toBe('edge-capsule');
+      trigger.unmount();
+      vi.useRealTimers();
+    });
+
+    it('renders grouped Shadow DOM popover across repo root, ipynb, edge capsule, and quick-add flow', async () => {
+      const popover = new LauncherPopover();
+      const onClose = vi.fn();
+      const onToggleNewTab = vi.fn();
+      const onOpenOptions = vi.fn();
+      const onCustomToolAdded = vi.fn();
+      popover.setCallbacks({ onClose, onToggleNewTab, onOpenOptions, onCustomToolAdded });
+
+      // 1. Repo root Dark mode (disabled contextual tools + custom tool + branch pill)
+      const prefsWithCustom: UserPreferencesV2 = {
+        ...cloneDefaultPreferencesV2(),
+        customTools: [
+          {
+            id: 'custom:sg',
+            name: 'Sourcegraph',
+            subtitle: 'Universal code search',
+            urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
+            enabled: true,
+          },
+        ],
+      };
+      const rootTools = resolveToolsForContext(prefsWithCustom, repoCtx, null);
+      popover.show(
+        {
+          repoContext: repoCtx,
+          fileContext: null,
+          branchOrRef: 'canary',
+          theme: 'dark',
+          openInNewTab: true,
+          tools: rootTools,
+        },
+        makeRect(60, 700),
+        'header-pill',
+        null
+      );
+
+      let shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      expect(shadow?.textContent).toContain('canary');
+      expect(shadow?.textContent).toContain('CONTEXTUAL');
+      expect(shadow?.textContent).toContain('Sourcegraph');
+
+      // Clicking disabled row is prevented and does not close popover
+      const disabledRow = shadow?.querySelector<HTMLAnchorElement>('a.gs-tool-row--disabled');
+      disabledRow?.click();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Clicking an enabled launch link closes popover
+      const enabledLink = shadow?.querySelector<HTMLAnchorElement>('[data-launch-link="true"]');
+      enabledLink?.addEventListener('click', (e) => e.preventDefault());
+      enabledLink?.click();
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      // Clicking settings gear opens options and closes
+      shadow?.querySelector<HTMLButtonElement>('[data-action="open-options"]')?.click();
+      expect(onOpenOptions).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(2);
+
+      // Update live to ipynb light mode
+      const ipynbTools = resolveToolsForContext(prefsWithCustom, repoCtx, ipynbCtx);
+      popover.update({
+        repoContext: repoCtx,
+        fileContext: ipynbCtx,
+        branchOrRef: 'canary',
+        theme: 'light',
+        openInNewTab: true,
+        tools: ipynbTools,
+      });
+      popover.reposition(makeRect(240, 12, 34, 34), 'edge-capsule');
+
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      expect(shadow?.textContent).toContain('2 Ready');
+
+      // Toggle openInNewTab
+      const toggle = shadow?.querySelector<HTMLInputElement>('[data-action="toggle-new-tab"]');
+      if (toggle) {
+        toggle.checked = false;
+        toggle.dispatchEvent(new Event('change'));
+      }
+      expect(onToggleNewTab).toHaveBeenCalledWith(false);
+
+      // Quick Add flow: insert chip, test XSS rejection, then valid Save & Launch
+      shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.click();
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+
+      const nameInput = shadow?.querySelector<HTMLInputElement>('#gs-qa-name');
+      const tplInput = shadow?.querySelector<HTMLInputElement>('#gs-qa-template');
+      const saveBtn = shadow?.querySelector<HTMLButtonElement>('#gs-qa-save');
+
+      if (nameInput && tplInput) {
+        nameInput.value = 'XSS';
+        tplInput.value = 'javascript:alert(1)';
+        tplInput.dispatchEvent(new Event('input'));
+        expect(saveBtn?.disabled).toBe(true);
+
+        nameInput.value = 'VSCode.dev';
+        tplInput.value = 'https://vscode.dev/github/';
+        tplInput.dispatchEvent(new Event('input'));
+        shadow?.querySelector<HTMLButtonElement>('[data-insert-token="{owner}"]')?.click();
+        tplInput.value += '/';
+        shadow?.querySelector<HTMLButtonElement>('[data-insert-token="{repo}"]')?.click();
+        expect(saveBtn?.disabled).toBe(false);
+
+        saveBtn?.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(onCustomToolAdded).toHaveBeenCalledTimes(1);
+      }
+
+      // Escape key closes popover
+      await new Promise((r) => setTimeout(r, 10));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(onClose).toHaveBeenCalled();
+
+      // Quick Add back button & empty tools hint & outside click close
+      popover.show(
+        {
+          repoContext: repoCtx,
+          fileContext: mdCtx,
+          branchOrRef: 'canary',
+          theme: 'dark',
+          openInNewTab: false,
+          tools: [],
+        },
+        makeRect(60, 1100),
+        'header-pill',
+        null
+      );
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      expect(shadow?.textContent).toContain('All tools are hidden');
+
+      shadow?.querySelector<HTMLButtonElement>('[data-action="open-quick-add"]')?.click();
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      shadow?.querySelector<HTMLButtonElement>('[data-action="qa-back"]')?.click();
+      shadow = document.getElementById('__github-switcher-popover-host')?.shadowRoot;
+      expect(shadow?.textContent).toContain('All tools are hidden');
+
+      await new Promise((r) => setTimeout(r, 10));
+      document.body.click();
+      expect(onClose).toHaveBeenCalled();
+
+      popover.hide();
+      expect(popover.isOpen()).toBe(false);
+    });
+  });
+
+  describe('Toolbar Popup & Options Page views', () => {
+    it('renders Repo Detected (Dark + Light ipynb) and Gentle Empty State in Popup', () => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const handlers = {
+        onLaunchTool: vi.fn(),
+        onToggleNewTab: vi.fn(),
+        onOpenOptions: vi.fn(),
+        onOpenGitHub: vi.fn(),
+      };
+
+      const prefsWithCustom: UserPreferencesV2 = {
+        ...cloneDefaultPreferencesV2(),
+        customTools: [
+          {
+            id: 'custom:sg',
+            name: 'Sourcegraph',
+            subtitle: 'Universal code search',
+            urlTemplate: 'https://sourcegraph.com/github.com/{owner}/{repo}',
+            enabled: true,
+          },
+        ],
+      };
+
+      // Repo root Dark mode
+      const rootTools = resolveToolsForContext(prefsWithCustom, repoCtx, null);
+      mountPopupView(
+        container,
+        {
+          preferences: prefsWithCustom,
+          context: {
+            repoContext: repoCtx,
+            fileContext: null,
+            branchOrRef: 'canary',
+            resolvedTheme: 'dark',
+            toolStates: rootTools,
+          },
+          theme: 'dark',
+        },
+        handlers
+      );
+      expect(container.textContent).toContain('.ipynb only');
+      expect(container.textContent).toContain('Custom');
+      expect(container.textContent).toContain('Dark');
+
+      const newTabInput = container.querySelector<HTMLInputElement>(
+        '[data-action="toggle-new-tab"]'
+      );
+      if (newTabInput) {
+        newTabInput.checked = false;
+        newTabInput.dispatchEvent(new Event('change'));
+      }
+      expect(handlers.onToggleNewTab).toHaveBeenCalledWith(false);
+
+      container.querySelector<HTMLButtonElement>('[data-action="open-add-custom"]')?.click();
+      expect(handlers.onOpenOptions).toHaveBeenCalledWith(true);
+      container.querySelector<HTMLButtonElement>('[data-action="open-options"]')?.click();
+      expect(handlers.onOpenOptions).toHaveBeenCalledWith(false);
+
+      // Light .ipynb mode & short-path md mode
+      const mdTools = resolveToolsForContext(prefsWithCustom, repoCtx, mdCtx);
+      mountPopupView(
+        container,
+        {
+          preferences: prefsWithCustom,
+          context: {
+            repoContext: repoCtx,
+            fileContext: mdCtx,
+            branchOrRef: 'canary',
+            resolvedTheme: 'light',
+            toolStates: mdTools,
+          },
+          theme: 'light',
+        },
+        handlers
+      );
+      expect(container.textContent).toContain('canary/README.md');
+
+      const ipynbTools = resolveToolsForContext(prefsWithCustom, repoCtx, ipynbCtx);
+      mountPopupView(
+        container,
+        {
+          preferences: prefsWithCustom,
+          context: {
+            repoContext: repoCtx,
+            fileContext: ipynbCtx,
+            branchOrRef: 'canary',
+            resolvedTheme: 'light',
+            toolStates: ipynbTools,
+          },
+          theme: 'light',
+        },
+        handlers
+      );
+      expect(container.querySelectorAll('.gs-pinned-card')).toHaveLength(4);
+      expect(container.textContent).toContain('Ready');
+      container.querySelector<HTMLButtonElement>('.gs-pinned-card')?.click();
+      expect(handlers.onLaunchTool).toHaveBeenCalledWith('https://github.dev/vercel/next.js');
+
+      // Non-repo empty state
+      mountPopupView(
+        container,
+        {
+          preferences: prefsWithCustom,
+          context: null,
+          theme: 'light',
+        },
+        handlers
+      );
+      expect(container.textContent).toContain('No GitHub repository detected on this tab');
+      expect(container.textContent).toContain('10 tools enabled (9 built-in · 1 custom)');
+      container.querySelector<HTMLButtonElement>('[data-action="open-github"]')?.click();
+      expect(handlers.onOpenGitHub).toHaveBeenCalledTimes(1);
+    });
+
+    it('exercises full OptionsController interactions: Preferences, Pinning, Built-ins, Custom CRUD & Validation', async () => {
+      // Seed corrupted preference so warning banner renders and can be dismissed
+      setupChromeSyncMock({
+        themeMode: 'invalid-mode' as unknown as UserPreferencesV2['themeMode'],
+      });
+      const root = document.createElement('div');
+      document.body.appendChild(root);
+
+      const controller = new OptionsController(root);
+      await controller.mount({ openCustomForm: true });
+
+      expect(root.textContent).toContain('Data corruption detected');
+      root.querySelector<HTMLButtonElement>('[data-action="dismiss-warning"]')?.click();
+      expect(root.textContent).not.toContain('Data corruption detected');
+
+      expect(root.textContent).toContain('GitHub Switcher Settings');
+      expect(root.querySelectorAll('.gs-tool-row[data-builtin-id]')).toHaveLength(9);
+      expect(/[\u4e00-\u9fa5]/.test(root.textContent || '')).toBe(false);
+
+      // Toggle Preferences controls
+      root
+        .querySelector<HTMLButtonElement>('[data-action="set-open-tab"][data-value="false"]')
+        ?.click();
+      await new Promise((r) => setTimeout(r, 10));
+      root
+        .querySelector<HTMLButtonElement>(
+          '[data-action="set-placement"][data-value="edge-capsule"]'
+        )
+        ?.click();
+      await new Promise((r) => setTimeout(r, 10));
+      root
+        .querySelector<HTMLButtonElement>('[data-action="set-theme"][data-value="dark"]')
+        ?.click();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+
+      // Pin limit warning when trying to pin a 5th tool, then unpin one and pin stackblitz
+      root
+        .querySelector<HTMLButtonElement>('[data-action="pin-tool"][data-tool-id="stackblitz"]')
+        ?.click();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(root.querySelector('#gs-opt-toast')?.textContent).toContain('Up to 4 tools');
+
+      root
+        .querySelector<HTMLButtonElement>('[data-action="pin-tool"][data-tool-id="gitdiagram"]')
+        ?.click();
+      await new Promise((r) => setTimeout(r, 10));
+      root
+        .querySelector<HTMLButtonElement>('[data-action="pin-tool"][data-tool-id="stackblitz"]')
+        ?.click();
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Toggle a built-in tool off
+      const githistoryToggle = root.querySelector<HTMLInputElement>(
+        '[data-action="toggle-builtin"][data-builtin-id="githistory"]'
+      );
+      if (githistoryToggle) {
+        githistoryToggle.checked = false;
+        githistoryToggle.dispatchEvent(new Event('change'));
+      }
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Reset built-ins
+      root.querySelector<HTMLButtonElement>('[data-action="reset-builtins"]')?.click();
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Cancel form button
+      root.querySelector<HTMLButtonElement>('[data-action="open-add-form"]')?.click();
+      root.querySelector<HTMLButtonElement>('[data-action="cancel-custom-form"]')?.click();
+      expect(root.querySelector('#gs-custom-form')).toBeNull();
+
+      // Custom Tool authoring: test warning + invalid URL + chip insert + extensions + save
+      root.querySelector<HTMLButtonElement>('[data-action="open-add-form"]')?.click();
+
+      const nameInput = root.querySelector<HTMLInputElement>('#gs-custom-name');
+      const subInput = root.querySelector<HTMLInputElement>('#gs-custom-subtitle');
+      const tplInput = root.querySelector<HTMLInputElement>('#gs-custom-template');
+      const condSelect = root.querySelector<HTMLSelectElement>('#gs-custom-condition');
+      const extInput = root.querySelector<HTMLInputElement>('#gs-custom-extensions');
+
+      if (nameInput && subInput && tplInput && condSelect && extInput) {
+        // Trigger invalid URL error
+        nameInput.value = 'Bad';
+        nameInput.dispatchEvent(new Event('input'));
+        tplInput.value = 'data:text/html,xss';
+        tplInput.dispatchEvent(new Event('input'));
+        expect(root.textContent).toContain('Invalid URL');
+
+        // Trigger file-placeholder warning on "all" mode
+        tplInput.value = 'https://gitpod.io/#https://github.com/';
+        tplInput.dispatchEvent(new Event('input'));
+        root.querySelector<HTMLButtonElement>('[data-insert-token="{owner}"]')?.click();
+        tplInput.value += '/{repo}/blob/{ref}/{filepath}';
+        tplInput.dispatchEvent(new Event('input'));
+        expect(root.querySelector('#gs-custom-warning')?.textContent).toContain('File pages only');
+        root.querySelector<HTMLButtonElement>('[data-action="switch-cond-file"]')?.click();
+        expect(condSelect.value).toBe('file');
+
+        // Switch to specific extensions
+        condSelect.value = 'extensions';
+        condSelect.dispatchEvent(new Event('change'));
+        expect(root.textContent).toContain('Extensions required');
+        extInput.value = 'ipynb, md';
+        extInput.dispatchEvent(new Event('input'));
+
+        // Save valid custom tool
+        nameInput.value = 'Notebook Mirror';
+        nameInput.dispatchEvent(new Event('input'));
+        subInput.value = 'Custom notebook viewer';
+        subInput.dispatchEvent(new Event('input'));
+        root.querySelector<HTMLButtonElement>('#gs-custom-save-btn')?.click();
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      expect(root.textContent).toContain('Custom Tools (1)');
+      expect(root.textContent).toContain('Notebook Mirror');
+
+      // Edit custom tool & save
+      root.querySelector<HTMLButtonElement>('[data-action="edit-custom"]')?.click();
+      const editName = root.querySelector<HTMLInputElement>('#gs-custom-name');
+      if (editName) {
+        editName.value = 'Notebook Mirror Pro';
+        editName.dispatchEvent(new Event('input'));
+      }
+      root.querySelector<HTMLButtonElement>('#gs-custom-save-btn')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(root.textContent).toContain('Notebook Mirror Pro');
+
+      // Toggle custom tool off
+      const customToggle = root.querySelector<HTMLInputElement>('[data-action="toggle-custom"]');
+      if (customToggle) {
+        customToggle.checked = false;
+        customToggle.dispatchEvent(new Event('change'));
+      }
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Delete custom tool
+      root.querySelector<HTMLButtonElement>('[data-action="delete-custom"]')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(root.textContent).toContain('Custom Tools (0)');
+
+      // Open form again and verify empty-state preview branch
+      root.querySelector<HTMLButtonElement>('[data-action="open-add-form"]')?.click();
+      const freshTpl = root.querySelector<HTMLInputElement>('#gs-custom-template');
+      if (freshTpl) {
+        freshTpl.value = '';
+        freshTpl.dispatchEvent(new Event('input'));
+        expect(root.textContent).toContain('Waiting for URL');
+      }
+
+      // Reset cancelled via confirm=false does not overwrite
+      vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+      root.querySelector<HTMLButtonElement>('[data-action="reset-builtins"]')?.click();
+
+      controller.unmount();
+    });
+  });
+});

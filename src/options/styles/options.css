@@ -1,346 +1,875 @@
-/* GitHub Switcher - Options Page Styles */
-/* BEM naming convention with __github-switcher- prefix for isolation */
+/* GitHub Switcher v2.0.0 — 920px Primer Clean Options Page (Direction A) */
 
-/* === Global Styles === */
-.__github-switcher-options-container {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 24px;
-  font-family:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  color: #24292f;
-  background-color: #ffffff;
+:root,
+[data-theme='light'] {
+  --gs-page-bg: #f6f8fa;
+  --gs-card-bg: #ffffff;
+  --gs-card-subtle: #f6f8fa;
+  --gs-row-hover: #f3f4f6;
+  --gs-border: #d0d7de;
+  --gs-border-muted: #d8dee4;
+  --gs-text-primary: #1f2328;
+  --gs-text-secondary: #656d76;
+  --gs-text-muted: #8c959f;
+  --gs-accent: #0969da;
+  --gs-accent-hover: #0860ca;
+  --gs-accent-text: #0969da;
+  --gs-accent-subtle: #ddf4ff;
+  --gs-accent-border: #54aeff;
+  --gs-green: #1a7f37;
+  --gs-green-text: #1a7f37;
+  --gs-green-subtle: #dafbe1;
+  --gs-green-border: #4ac26b;
+  --gs-amber-text: #9a6700;
+  --gs-amber-subtle: #fff8c5;
+  --gs-amber-border: #d4a72c;
+  --gs-red: #cf222e;
+  --gs-red-subtle: #ffebe9;
+  --gs-red-border: #ff8182;
+  --gs-toggle-off: #d0d7de;
+  --gs-input-bg: #ffffff;
+  --gs-card-shadow: 0 1px 3px rgba(31, 35, 40, 0.06);
 }
 
-.__github-switcher-options-header {
-  margin-bottom: 32px;
-  border-bottom: 1px solid #d0d7de;
-  padding-bottom: 16px;
+[data-theme='dark'] {
+  --gs-page-bg: #0d1117;
+  --gs-card-bg: #161b22;
+  --gs-card-subtle: #1c2128;
+  --gs-row-hover: #21262d;
+  --gs-border: #30363d;
+  --gs-border-muted: #21262d;
+  --gs-text-primary: #e6edf3;
+  --gs-text-secondary: #8b949e;
+  --gs-text-muted: #6e7681;
+  --gs-accent: #2f81f7;
+  --gs-accent-hover: #388bfd;
+  --gs-accent-text: #58a6ff;
+  --gs-accent-subtle: rgba(56, 139, 253, 0.14);
+  --gs-accent-border: rgba(56, 139, 253, 0.45);
+  --gs-green: #3fb950;
+  --gs-green-text: #3fb950;
+  --gs-green-subtle: rgba(46, 160, 67, 0.15);
+  --gs-green-border: rgba(63, 185, 80, 0.45);
+  --gs-amber-text: #e3b341;
+  --gs-amber-subtle: rgba(210, 153, 34, 0.15);
+  --gs-amber-border: rgba(210, 153, 34, 0.45);
+  --gs-red: #f85149;
+  --gs-red-subtle: rgba(248, 81, 73, 0.14);
+  --gs-red-border: rgba(248, 81, 73, 0.45);
+  --gs-toggle-off: #30363d;
+  --gs-input-bg: #0d1117;
+  --gs-card-shadow: 0 2px 10px rgba(1, 4, 9, 0.35);
 }
 
-.__github-switcher-options-header h1 {
-  margin: 0 0 8px 0;
-  font-size: 32px;
-  font-weight: 600;
-  color: #24292f;
+* {
+  box-sizing: border-box;
 }
 
-.__github-switcher-subtitle {
+html,
+body {
   margin: 0;
-  font-size: 16px;
-  color: #57606a;
+  padding: 0;
+  min-height: 100vh;
+  background: var(--gs-page-bg);
+  color: var(--gs-text-primary);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'Noto Sans', Helvetica, Arial,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* === Warning Banner === */
-.__github-switcher-warning-banner {
-  display: none; /* Hidden by default */
+/* Top Bar */
+.gs-opt-topbar {
+  background: var(--gs-card-bg);
+  border-bottom: 1px solid var(--gs-border);
+}
+
+.gs-opt-topbar-inner {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 18px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.gs-opt-brand {
+  display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 16px;
-  margin-bottom: 24px;
-  background-color: #fff8c5;
-  border: 1px solid #d4a72c;
-  border-radius: 6px;
+  min-width: 0;
 }
 
-.__github-switcher-warning-banner--visible {
-  display: flex; /* Show when visible class is added */
+.gs-opt-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.__github-switcher-warning-icon {
+.gs-opt-title {
+  margin: 0;
   font-size: 20px;
-  flex-shrink: 0;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--gs-text-primary);
 }
 
-.__github-switcher-warning-text {
-  flex: 1;
-  font-size: 14px;
-  color: #4d2d00;
+.gs-opt-subtitle {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--gs-text-secondary);
 }
 
-.__github-switcher-warning-close {
-  background: none;
+.gs-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gs-badge--neutral {
+  background: var(--gs-card-subtle);
+  border: 1px solid var(--gs-border);
+  color: var(--gs-text-secondary);
+}
+
+.gs-badge--green {
+  background: var(--gs-green-subtle);
+  border: 1px solid var(--gs-green-border);
+  color: var(--gs-green-text);
+}
+
+.gs-badge--amber {
+  background: var(--gs-amber-subtle);
+  border: 1px solid var(--gs-amber-border);
+  color: var(--gs-amber-text);
+  font-size: 11px;
+  height: 20px;
+  padding: 0 8px;
+}
+
+.gs-badge--blue {
+  background: var(--gs-accent-subtle);
+  border: 1px solid var(--gs-accent-border);
+  color: var(--gs-accent-text);
+  font-size: 11px;
+  height: 20px;
+  padding: 0 8px;
+}
+
+.gs-badge--red {
+  background: var(--gs-red-subtle);
+  border: 1px solid var(--gs-red-border);
+  color: var(--gs-red);
+}
+
+/* Main 920px Column */
+.gs-opt-main {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 22px 20px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Alert Banner & Toast */
+.gs-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.gs-alert--warning {
+  background: var(--gs-amber-subtle);
+  border: 1px solid var(--gs-amber-border);
+  color: var(--gs-amber-text);
+}
+
+.gs-alert--error {
+  background: var(--gs-red-subtle);
+  border: 1px solid var(--gs-red-border);
+  color: var(--gs-red);
+}
+
+.gs-alert--success {
+  background: var(--gs-green-subtle);
+  border: 1px solid var(--gs-green-border);
+  color: var(--gs-green-text);
+}
+
+.gs-alert-close {
+  appearance: none;
   border: none;
-  font-size: 24px;
-  color: #4d2d00;
+  background: none;
+  color: inherit;
+  font-size: 16px;
   cursor: pointer;
-  padding: 0;
-  width: 24px;
-  height: 24px;
-  line-height: 1;
-  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
 }
 
-.__github-switcher-warning-close:hover {
-  opacity: 0.7;
+.gs-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1000;
+  max-width: 380px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+  display: none;
 }
 
-/* === Main Content === */
-.__github-switcher-options-main {
+.gs-toast--visible {
+  display: block;
+}
+
+/* Card */
+.gs-card {
+  background: var(--gs-card-bg);
+  border: 1px solid var(--gs-border);
+  border-radius: 12px;
+  box-shadow: var(--gs-card-shadow);
+  overflow: hidden;
+}
+
+.gs-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--gs-border-muted);
+  flex-wrap: wrap;
+}
+
+.gs-card-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gs-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--gs-text-primary);
+}
+
+.gs-card-hint {
+  font-size: 12px;
+  color: var(--gs-text-secondary);
+}
+
+.gs-card-body {
+  padding: 16px 18px;
+}
+
+/* Preferences 3-col grid */
+.gs-prefs-grid {
   display: grid;
-  grid-template-columns: 1fr 400px;
-  gap: 32px;
-  margin-bottom: 32px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
 }
 
-@media (max-width: 1024px) {
-  .__github-switcher-options-main {
+@media (max-width: 780px) {
+  .gs-prefs-grid {
     grid-template-columns: 1fr;
   }
 }
 
-.__github-switcher-tools-section h2,
-.__github-switcher-preview-section h2 {
-  margin: 0 0 16px 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: #24292f;
+.gs-pref-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-/* === Tool List === */
-.__github-switcher-tool-list {
+.gs-pref-col + .gs-pref-col {
+  border-left: 1px solid var(--gs-border-muted);
+  padding-left: 16px;
+}
+
+@media (max-width: 780px) {
+  .gs-pref-col + .gs-pref-col {
+    border-left: none;
+    border-top: 1px solid var(--gs-border-muted);
+    padding-left: 0;
+    padding-top: 14px;
+  }
+}
+
+.gs-pref-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--gs-text-secondary);
+}
+
+.gs-pref-desc {
+  font-size: 11.5px;
+  color: var(--gs-text-secondary);
+  line-height: 1.35;
+}
+
+/* Segmented Control */
+.gs-segmented {
+  display: inline-flex;
+  align-items: stretch;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--gs-border);
+  background: var(--gs-card-subtle);
+  width: 100%;
+}
+
+.gs-segmented--compact {
+  width: auto;
+}
+
+.gs-seg-btn {
+  appearance: none;
+  flex: 1;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--gs-text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease,
+    border-color 110ms ease;
+}
+
+.gs-seg-btn:hover:not(.gs-seg-btn--active) {
+  color: var(--gs-text-primary);
+}
+
+.gs-seg-btn--active {
+  background: var(--gs-card-bg);
+  border-color: var(--gs-accent);
+  color: var(--gs-accent-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+/* Built-in & Custom Tool Rows */
+.gs-tool-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.gs-tool-row {
+  display: grid;
+  grid-template-columns: 22px 22px minmax(112px, 126px) minmax(150px, 190px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 18px;
+  border-bottom: 1px solid var(--gs-border-muted);
+  background: var(--gs-card-bg);
+  transition: background-color 110ms ease;
+}
+
+.gs-tool-row:last-child {
+  border-bottom: none;
+}
+
+.gs-tool-row:hover {
+  background: var(--gs-row-hover);
+}
+
+.gs-tool-row--custom {
+  grid-template-columns: 22px 22px minmax(105px, 130px) auto minmax(0, 1fr) auto;
+}
+
+@media (max-width: 780px) {
+  .gs-tool-row,
+  .gs-tool-row--custom {
+    grid-template-columns: 22px 22px minmax(0, 1fr) auto;
+  }
+
+  .gs-tool-sub,
+  .gs-tool-template {
+    display: none;
+  }
+}
+
+.gs-drag-handle {
+  color: var(--gs-text-muted);
+  cursor: grab;
+  user-select: none;
+  font-size: 14px;
+  text-align: center;
+  letter-spacing: -1px;
+}
+
+.gs-drag-handle:active {
+  cursor: grabbing;
+}
+
+.gs-tool-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gs-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gs-tool-sub {
+  font-size: 12px;
+  color: var(--gs-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gs-tool-template-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gs-tool-template {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--gs-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gs-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Pin button */
+.gs-pin-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--gs-border);
+  background: var(--gs-card-subtle);
+  color: var(--gs-text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
+}
+
+.gs-pin-btn:hover:not(:disabled) {
+  border-color: var(--gs-accent);
+  color: var(--gs-accent-text);
+}
+
+.gs-pin-btn--pinned {
+  background: var(--gs-accent-subtle);
+  border-color: var(--gs-accent-border);
+  color: var(--gs-accent-text);
+}
+
+.gs-pin-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Toggle Switch */
+.gs-switch {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.gs-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.gs-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--gs-toggle-off);
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.gs-switch-track::after {
+  content: '';
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 2px;
+  top: 2px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: transform 140ms ease;
+}
+
+.gs-switch input:checked + .gs-switch-track {
+  background: var(--gs-accent);
+}
+
+.gs-switch input:checked + .gs-switch-track::after {
+  transform: translateX(16px);
+}
+
+.gs-switch input:disabled + .gs-switch-track {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gs-switch input:focus-visible + .gs-switch-track {
+  box-shadow: 0 0 0 2px var(--gs-accent-subtle);
+}
+
+/* Buttons */
+.gs-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--gs-border);
+  background: var(--gs-card-bg);
+  color: var(--gs-text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
+}
+
+.gs-btn:hover:not(:disabled) {
+  background: var(--gs-row-hover);
+}
+
+.gs-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gs-btn--primary {
+  background: var(--gs-accent);
+  border-color: var(--gs-accent);
+  color: #ffffff;
+}
+
+.gs-btn--primary:hover:not(:disabled) {
+  background: var(--gs-accent-hover);
+  border-color: var(--gs-accent-hover);
+}
+
+.gs-btn--subtle-blue {
+  background: var(--gs-accent-subtle);
+  border-color: var(--gs-accent-border);
+  color: var(--gs-accent-text);
+}
+
+.gs-btn--subtle-blue:hover:not(:disabled) {
+  filter: brightness(0.97);
+}
+
+.gs-btn--sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.gs-btn--danger {
+  color: var(--gs-red);
+}
+
+.gs-btn--danger:hover:not(:disabled) {
+  background: var(--gs-red-subtle);
+  border-color: var(--gs-red-border);
+}
+
+.gs-link-btn {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--gs-accent-text);
+  cursor: pointer;
+}
+
+.gs-link-btn:hover {
+  background: var(--gs-accent-subtle);
+}
+
+/* Custom Tool Inline Authoring Form (A05) */
+.gs-custom-empty {
+  padding: 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--gs-text-secondary);
+}
+
+.gs-author-box {
+  margin: 14px 18px 18px;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--gs-accent-border);
+  background: var(--gs-card-subtle);
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-/* === Tool Item === */
-.__github-switcher-tool-item {
+.gs-author-header {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 16px;
-  background-color: #f6f8fa;
-  border: 1px solid #d0d7de;
-  border-radius: 6px;
-  transition:
-    background-color 0.2s,
-    box-shadow 0.2s;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
-.__github-switcher-tool-item:hover {
-  background-color: #f3f4f6;
-}
-
-/* Drag handle */
-.__github-switcher-tool-drag-handle {
-  cursor: grab;
-  color: #57606a;
-  font-size: 16px;
-  padding: 4px;
-  user-select: none;
-  flex-shrink: 0;
-}
-
-.__github-switcher-tool-drag-handle:active {
-  cursor: grabbing;
-}
-
-/* Tool icon */
-.__github-switcher-tool-icon {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-}
-
-/* Tool info */
-.__github-switcher-tool-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.__github-switcher-tool-name {
-  margin: 0 0 4px 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: #24292f;
-}
-
-.__github-switcher-tool-description {
+.gs-author-title {
   margin: 0;
-  font-size: 12px;
-  color: #57606a;
-  line-height: 1.4;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--gs-text-primary);
 }
 
-/* === Toggle Switch === */
-.__github-switcher-tool-toggle {
-  position: relative;
-  display: inline-block;
-  width: 44px;
+.gs-author-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 12px;
+}
+
+@media (max-width: 700px) {
+  .gs-author-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.gs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gs-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gs-text-primary);
+}
+
+.gs-field-optional {
+  font-weight: 400;
+  color: var(--gs-text-muted);
+}
+
+.gs-input,
+.gs-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--gs-border);
+  background: var(--gs-input-bg);
+  color: var(--gs-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.gs-input--mono {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.gs-input:focus,
+.gs-select:focus {
+  outline: none;
+  border-color: var(--gs-accent);
+  box-shadow: 0 0 0 3px var(--gs-accent-subtle);
+}
+
+.gs-author-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.gs-chips-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gs-chips-label {
+  font-size: 12px;
+  color: var(--gs-text-secondary);
+  margin-right: 2px;
+}
+
+.gs-chip {
+  appearance: none;
   height: 24px;
-  flex-shrink: 0;
-}
-
-.__github-switcher-tool-toggle input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.__github-switcher-tool-toggle-slider {
-  position: absolute;
-  cursor: pointer;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-color: #d0d7de;
-  transition:
-    background-color 0.3s,
-    box-shadow 0.3s;
-  border-radius: 24px;
-}
-
-.__github-switcher-tool-toggle-slider::before {
-  position: absolute;
-  content: '';
-  height: 18px;
-  width: 18px;
-  left: 3px;
-  bottom: 3px;
-  background-color: white;
-  transition: transform 0.3s;
-  border-radius: 50%;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-}
-
-.__github-switcher-tool-toggle input:checked + .__github-switcher-tool-toggle-slider {
-  background-color: #2da44e;
-}
-
-.__github-switcher-tool-toggle input:checked + .__github-switcher-tool-toggle-slider::before {
-  transform: translateX(20px);
-}
-
-.__github-switcher-tool-toggle input:focus + .__github-switcher-tool-toggle-slider {
-  box-shadow: 0 0 0 3px rgba(45, 164, 78, 0.2);
-}
-
-/* Disabled state for toggle (when it's the last enabled tool) */
-.__github-switcher-tool-toggle input:disabled + .__github-switcher-tool-toggle-slider {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* === Preview Area === */
-.__github-switcher-preview-section {
-  position: sticky;
-  top: 24px;
-  align-self: flex-start;
-}
-
-.__github-switcher-preview-note {
-  margin: 0 0 12px 0;
-  font-size: 12px;
-  color: #57606a;
-  font-style: italic;
-}
-
-.__github-switcher-preview-area {
-  background-color: #f6f8fa;
-  border: 1px solid #d0d7de;
+  padding: 0 9px;
   border-radius: 6px;
-  padding: 8px 0;
-  pointer-events: none; /* Disable all interactions in preview */
+  border: 1px solid var(--gs-accent-border);
+  background: var(--gs-accent-subtle);
+  color: var(--gs-accent-text);
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
 }
 
-.__github-switcher-preview-item {
+.gs-chip:hover {
+  filter: brightness(0.95);
+}
+
+.gs-cond-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px;
-  font-size: 14px;
-  color: #24292f;
-  text-decoration: none;
-  transition: background-color 0.2s;
+  flex-wrap: wrap;
 }
 
-.__github-switcher-preview-item:hover {
-  background-color: #f3f4f6;
+.gs-cond-select {
+  width: 220px;
+  height: 32px;
+  font-size: 12.5px;
 }
 
-.__github-switcher-preview-icon {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-}
-
-.__github-switcher-preview-name {
-  flex: 1;
-}
-
-/* === Footer === */
-.__github-switcher-options-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding-top: 24px;
-  border-top: 1px solid #d0d7de;
-}
-
-.__github-switcher-reset-button {
-  padding: 8px 16px;
-  font-size: 14px;
-  font-weight: 500;
-  color: #cf222e;
-  background-color: #ffffff;
-  border: 1px solid #cf222e;
-  border-radius: 6px;
-  cursor: pointer;
-  transition:
-    background-color 0.2s,
-    color 0.2s;
-}
-
-.__github-switcher-reset-button:hover {
-  background-color: #cf222e;
-  color: #ffffff;
-}
-
-.__github-switcher-reset-button:active {
-  transform: translateY(1px);
-}
-
-.__github-switcher-footer-info {
+.gs-ext-input {
+  width: 180px;
+  height: 32px;
   font-size: 12px;
-  color: #57606a;
 }
 
-/* === SortableJS Drag Feedback === */
+/* Live URL Preview Panel */
+.gs-preview-panel {
+  padding: 11px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--gs-border);
+  background: var(--gs-card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gs-preview-panel--valid {
+  border-color: var(--gs-green-border);
+}
+
+.gs-preview-panel--error {
+  border-color: var(--gs-red-border);
+  background: var(--gs-red-subtle);
+}
+
+.gs-preview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gs-preview-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--gs-text-secondary);
+}
+
+.gs-preview-url {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  color: var(--gs-green-text);
+}
+
+.gs-preview-panel--error .gs-preview-url {
+  font-family: inherit;
+  color: var(--gs-red);
+}
+
+.gs-warning-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--gs-amber-border);
+  background: var(--gs-amber-subtle);
+  color: var(--gs-amber-text);
+  font-size: 12px;
+}
+
+.gs-author-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.gs-author-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .sortable-ghost {
   opacity: 0.4;
 }
 
-.sortable-chosen {
-  box-shadow: 0 0 0 3px rgba(9, 105, 218, 0.2);
-}
-
-.sortable-drag {
-  opacity: 0.8;
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
-}
-
-/* === Accessibility === */
-.__github-switcher-tool-toggle:focus-within {
-  outline: 2px solid #0969da;
-  outline-offset: 2px;
-}
-
-.__github-switcher-reset-button:focus {
-  outline: 2px solid #0969da;
-  outline-offset: 2px;
-}
-
-/* Screen reader only */
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border-width: 0;
+.gs-tool-row.sortable-chosen {
+  background: var(--gs-accent-subtle);
 }
